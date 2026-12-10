@@ -1,6 +1,3 @@
-// Type-level tests. tsc compiles this file with the library (yarn typecheck);
-// nothing here runs. Each @ts-expect-error line fails the build when the
-// error it expects goes away.
 import type {
   Diagnostic,
   Meta,
@@ -30,7 +27,6 @@ type AddCommentVars = {
 };
 type Comment = { id: string; text: string };
 
-// vars infer from the request parameter, data from the response parser.
 const addComment = client.define({
   key: 'comment.add',
   request: ({ siteId, customFieldNoteId, comment }: AddCommentVars) => ({
@@ -51,7 +47,6 @@ const addComment = client.define({
   },
 });
 
-// The vars type flows into mutate().
 void addComment.mutate({ siteId: 's', customFieldNoteId: 'n', comment: 'hi' });
 void addComment.mutate(
   { siteId: 's', customFieldNoteId: 'n', comment: 'hi' },
@@ -62,7 +57,6 @@ expectType<Promise<{ id: string }>>(
 );
 expectType<string>(addComment.key);
 
-// Wrong vars are a type error.
 // @ts-expect-error siteId must be a string
 void addComment.mutate({ siteId: 1, customFieldNoteId: 'n', comment: 'hi' });
 // @ts-expect-error comment is required
@@ -75,7 +69,6 @@ void addComment.mutate({
   extra: 1,
 });
 
-// Without a response parser, onSuccess receives the RawResponse.
 const putFile = client.define({
   key: 'file.put',
   request: ({ path, url }: { path: string; url: string }) => ({
@@ -89,15 +82,12 @@ const putFile = client.define({
 });
 void putFile.mutate({ path: '/tmp/a', url: 'https://x' });
 
-// vars must be an object or null. A primitive is a type error. Whether the
-// object serializes is checked at mutate(), not here.
 client.define({
   key: 'bad.vars.primitive',
   // @ts-expect-error a string is not an object
   request: (_vars: string) => ({ url: 'https://x', data: null }),
 });
 
-// The descriptor is checked against RequestDescriptor.
 client.define({
   key: 'bad.descriptor',
   // @ts-expect-error method must be one of the union
@@ -108,7 +98,6 @@ client.define({
   }),
 });
 
-// A parser that throws away its input still fixes T.
 const ping = client.define({
   key: 'ping',
   request: (_vars: null) => ({ url: 'https://x', data: null }),
@@ -119,8 +108,6 @@ const ping = client.define({
 });
 void ping.mutate(null);
 
-// An onSuccess annotated with another type, and no response parser, does not
-// compile. At runtime the handler would receive the RawResponse.
 type Dto = { total: number };
 client.define({
   key: 'annotated.no.parser',
@@ -137,14 +124,12 @@ client.define({
   // @ts-expect-error a named handler typed for a Dto also needs the parser
   onSuccess: handleDto,
 });
-// With the parser, the same handler compiles.
 client.define({
   key: 'named.with.parser',
   request: (_vars: { a: string }) => ({ url: 'https://x', data: null }),
   response: (raw) => raw as Dto,
   onSuccess: handleDto,
 });
-// An onSuccess that spells out RawResponse compiles without a parser.
 client.define({
   key: 'raw.annotated',
   request: (_vars: { a: string }) => ({ url: 'https://x', data: null }),
@@ -152,7 +137,6 @@ client.define({
     void data.bodyTruncated;
   },
 });
-// A definition with only onError infers too.
 const errorOnly = client.define({
   key: 'error.only',
   request: (_vars: { a: string }) => ({ url: 'https://x', data: null }),
@@ -162,7 +146,6 @@ const errorOnly = client.define({
 });
 void errorOnly.mutate({ a: 'x' });
 
-// A zod-style parser fixes T from its return type.
 declare const schema: { parse: (input: unknown) => Dto };
 const parsed = client.define({
   key: 'zod',
@@ -174,8 +157,6 @@ const parsed = client.define({
 });
 void parsed.mutate({ a: 'x' });
 
-// A parser may take the entry vars as its second argument. V still infers
-// from request, and T from the parser's return.
 const withVars = client.define({
   key: 'parser.vars',
   request: ({ siteId }: { siteId: string; page: number }) => ({
@@ -192,7 +173,6 @@ const withVars = client.define({
   },
 });
 void withVars.mutate({ siteId: 's', page: 1 });
-// A parser annotated with the wrong vars type does not compile.
 client.define({
   key: 'parser.wrong.vars',
   request: (_vars: { a: string }) => ({ url: 'https://x', data: null }),
@@ -200,7 +180,6 @@ client.define({
   response: (_raw: unknown, vars: { b: number }) => vars.b,
 });
 
-// An async parser is typed honestly: onSuccess sees the Promise.
 client.define({
   key: 'async.parser',
   request: (_vars: { a: string }) => ({ url: 'https://x', data: null }),
@@ -210,8 +189,6 @@ client.define({
   },
 });
 
-// A request that takes no vars gives mutate() no arguments, and rejects a
-// stray value.
 const noVars = client.define({
   key: 'no.vars',
   request: () => ({ url: 'https://x', data: null }),
@@ -228,8 +205,6 @@ void noVars.mutate('anything goes');
 // @ts-expect-error a no-vars definition takes no vars
 void noVars.mutate({ arbitrary: [1, 2, 3] });
 
-// Generated API types pass as they are: an interface with optional fields, a
-// readonly array, a field typed `object`, a nullable string, a nested DTO.
 interface InterfaceVars {
   siteId: string;
   title?: string | null;
@@ -267,7 +242,6 @@ void upsert.mutate({
   siteId: 's',
   body: { valuesToUpsert: [{ propertyKey: 'k', value: { any: 1 } }] },
 });
-// Aliases with optional fields, nested aliases and arrays pass too.
 type NestedVars = { inner: { b: number }; ids: string[]; note?: string };
 const nested = client.define({
   key: 'nested.vars',
@@ -275,18 +249,15 @@ const nested = client.define({
 });
 void nested.mutate({ inner: { b: 1 }, ids: ['x'] });
 
-// The client's define is the same overloaded signature.
 declare const define: typeof client.define;
 expectType<typeof client.define>(define);
 
-// An attempt is completed or error. Pause, cancel and supersede emit none.
 client.addListener('attempt', (e) => {
   assertEqual<typeof e.outcome, 'completed' | 'error'>(true);
   // @ts-expect-error an attempt event carries no cancelReason
   void e.cancelReason;
 });
 
-// pause and resume take an optional scope of keys.
 void client.pause();
 void client.pause({ keys: ['capture.upload'] });
 void client.resume({});
@@ -295,7 +266,6 @@ void client.pause({ keys: 'capture.upload' });
 // @ts-expect-error the scope field is keys, not key
 void client.resume({ key: ['capture.upload'] });
 
-// wifiOnly on a descriptor is a boolean.
 client.define({
   key: 'wifi.only',
   request: (_vars: null) => ({ url: 'https://x', wifiOnly: true }),
@@ -306,8 +276,6 @@ client.define({
   request: (_vars: null) => ({ url: 'https://x', wifiOnly: 'yes' }),
 });
 
-// configure() takes handles of any vars and response types, and the option
-// is optional.
 client.configure({});
 client.configure({
   definitions: [addComment, noVars, interfaceVars, readonlyVars, upsert],
@@ -315,7 +283,6 @@ client.configure({
 // @ts-expect-error a key alone is not a handle
 client.configure({ definitions: [{ key: 'bare' }] });
 
-// onWarning takes a message and an optional detail.
 client.configure({
   onWarning: (_message, _detail) => {
     assertEqual<typeof _message, string>(true);
@@ -328,8 +295,6 @@ client.configure({ onWarning: 'console' });
 // @ts-expect-error the message is a string
 client.configure({ onWarning: (_message: number) => undefined });
 
-// takeDiagnostics(): the boot snapshot's v9Leftovers and orphans are typed;
-// other data fields stay unknown.
 declare const record: Diagnostic;
 const v9 = record.data?.v9Leftovers;
 assertEqual<typeof v9, V9Leftovers | undefined>(true);

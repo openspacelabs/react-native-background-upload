@@ -1,7 +1,6 @@
 import XCTest
 @testable import RNBGUCore
 
-/// Chunked entries: a task per part, accept, part failures, recreate, parking.
 final class CoordinatorChunkedTests: XCTestCase {
   private var h: Harness!
 
@@ -115,7 +114,6 @@ final class CoordinatorChunkedTests: XCTestCase {
     h.coordinator.configure(cap3)
     h.drain()
     _ = try h.enqueue(h.chunkedRaw(id: "cap", size: 40, parts: 4)).get()
-    // Every part answers 400 three times. One shared count would settle at the fourth 400.
     for round in 1...3 {
       for p in 0..<4 { h.complete(try XCTUnwrap(partTask(p), "round \(round) part \(p)"), status: 400) }
       XCTAssertEqual(h.entry("cap")?.state, .running, "round \(round)")
@@ -151,12 +149,12 @@ final class CoordinatorChunkedTests: XCTestCase {
     XCTAssertEqual(h.store.load("cap")?.parts[1].transientHitsByRule, ["400": 1], "persisted with the part")
     let fresh = Harness(root: h.root)
     fresh.boot()
-    fresh.advance(Double(QueueCoordinator.graceMs)) // a replay of a lost part task may be pending
+    fresh.advance(Double(QueueCoordinator.graceMs))
     XCTAssertEqual(fresh.entry("cap")?.parts[1].transientHitsByRule, ["400": 1], "a new process reads it back")
     h = fresh
     var again = raw
     var d = try XCTUnwrap(again["descriptor"] as? [String: Any])
-    d["expiresAt"] = h.clock - 1 // ignored
+    d["expiresAt"] = h.clock - 1
     again["descriptor"] = d
     _ = try h.enqueue(again).get()
     XCTAssertEqual(h.entry("cap")?.parts[1].transientHitsByRule, ["400": 1], "a live re-mutate keeps it")
@@ -167,7 +165,6 @@ final class CoordinatorChunkedTests: XCTestCase {
     XCTAssertEqual(h.entry("cap")?.parts.map(\.transientHitsByRule), [nil, nil, nil], "a reopen starts every part at 0")
   }
 
-  // The part-404 recovery: a same-id enqueue with new parts over the moved bytes.
   func testRecreateOverKeptBlobWhenTheSourceIsGone() throws {
     _ = try h.enqueue(h.chunkedRaw(id: "cap", extra: ["retry": ["terminalHttp": ["exempt": []]]])).get()
     h.complete(try XCTUnwrap(partTask(0)))
@@ -228,7 +225,6 @@ final class CoordinatorChunkedTests: XCTestCase {
     let delayed = try XCTUnwrap(partTask(0))
     XCTAssertNotNil(delayed.beginAt)
     let attempts = h.sink.attempts.count
-    // nsurlsessiond refused the connection: -1 at once, no response, no byte.
     h.complete(delayed, error: NSError(domain: NSURLErrorDomain, code: NSURLErrorUnknown))
     XCTAssertEqual(h.sink.attempts.count, attempts, "no attempt event")
     XCTAssertEqual(h.entry("cap")?.parts[0].rejections, 1, "no rejection")
@@ -253,7 +249,6 @@ final class CoordinatorChunkedTests: XCTestCase {
     XCTAssertEqual(h.row("cap")?["nextAttemptAt"] as? Double, first, "the earliest begin")
     XCTAssertEqual(h.store.load("cap")?.nextAttemptAt, first)
     XCTAssertEqual(h.sink.states.count, states + 1, "one state event")
-    // The first delayed part begins: the entry moves again.
     let begun = try XCTUnwrap(partTask(0))
     XCTAssertNotNil(h.coordinator.taskWillBegin(key: begun.key, description: begun.taskDescription))
     XCTAssertNil(h.row("cap")?["nextAttemptAt"])
@@ -271,7 +266,6 @@ final class CoordinatorChunkedTests: XCTestCase {
     fresh.relaunch(daemonTasks: survivors)
     fresh.boot()
     XCTAssertEqual(fresh.row("cap")?["nextAttemptAt"] as? Double, h.clock + 1_000)
-    // Progress from a part that began while the app was dead clears it.
     fresh.coordinator.taskProgress(key: survivors[1].key, description: survivors[1].taskDescription,
                                    sent: 1, expected: 10)
     fresh.drain()
@@ -297,8 +291,6 @@ final class CoordinatorChunkedTests: XCTestCase {
   func testPartFileBuildFailureWithAnIntactBlobRefillsLater() throws {
     _ = try h.enqueue(h.chunkedRaw(id: "cap", size: 50, parts: 5)).get()
     let e = try XCTUnwrap(h.entry("cap"))
-    // A non-empty directory where part 3's file goes: the rebuild for its
-    // retry fails, as on a full disk. The blob is whole.
     let blocker = h.store.partFileURL("cap", 3, incarnation: e.incarnation, start: 30, end: 40)
     try FileManager.default.removeItem(at: blocker)
     writeFile(blocker.appendingPathComponent("x"), "x")
@@ -314,8 +306,6 @@ final class CoordinatorChunkedTests: XCTestCase {
   func testFailedEntrySaveKeepsTheMovedCaptureForASameIdRetry() throws {
     let src = h.root.appendingPathComponent("capture.mp4")
     writeFile(src, bytes: 50)
-    // A non-empty directory where entry.json goes: the move works but the
-    // save fails, as on a full disk.
     let blocker = h.store.fileURL("cap", QueueStore.entryName)
     writeFile(blocker.appendingPathComponent("x"), "x")
     guard case .failure(let rejected) = h.enqueue(h.chunkedRaw(id: "cap", size: 50, parts: 5, source: src))
@@ -330,7 +320,6 @@ final class CoordinatorChunkedTests: XCTestCase {
     XCTAssertNil(h.row("cap"))
     XCTAssertTrue(h.transport.live.isEmpty)
 
-    // The disk has room again. The caller's file is gone: the retry adopts the blob.
     try FileManager.default.removeItem(at: blocker)
     _ = try h.enqueue(h.chunkedRaw(id: "cap", size: 50, parts: 5, source: src)).get()
     XCTAssertEqual(h.store.load("cap")?.bodyPath, blobs.first)
@@ -445,7 +434,6 @@ final class CoordinatorChunkedTests: XCTestCase {
     h.cancel("cap")
     XCTAssertTrue(live.allSatisfy(\.cancelled))
     XCTAssertEqual(h.sink.settled.last?["kind"] as? String, "cancelled")
-    // A late accept from a cancelled part still records the bytes but reports nothing.
     let settled = h.sink.settled.count
     h.complete(live[0])
     XCTAssertEqual(h.sink.settled.count, settled)
@@ -464,7 +452,6 @@ final class CoordinatorChunkedTests: XCTestCase {
     XCTAssertEqual(h.entry("cap")?.state, .running)
     XCTAssertEqual(h.sink.states.count, states)
     XCTAssertTrue(h.sink.settled.isEmpty)
-    // Parts still land: the chunked side did not stop.
     h.complete(live[0])
     XCTAssertEqual(h.transport.live.count, 3)
     XCTAssertEqual(h.entry("cap")?.parts.filter(\.accepted).count, 2)
@@ -479,7 +466,7 @@ final class CoordinatorChunkedTests: XCTestCase {
     let stale = try XCTUnwrap(partTask(2))
     h.complete(try XCTUnwrap(partTask(0)), status: 404)
     _ = try h.enqueue(h.chunkedRaw(id: "cap", urlPrefix: "https://s3.test/v2-")).get()
-    h.complete(stale) // from the old incarnation
+    h.complete(stale)
     XCTAssertEqual(h.entry("cap")?.parts[2].accepted, false)
   }
 
@@ -497,7 +484,6 @@ final class CoordinatorChunkedTests: XCTestCase {
     let survivors = h.transport.live.map {
       FakeTask(key: $0.key, description: $0.taskDescription, request: $0.request, beginAt: $0.beginAt)
     }
-    // The daemon lost the tasks of parts 0 and 1 while the app was dead.
     let fresh = Harness(root: h.root)
     fresh.relaunch(daemonTasks: Array(survivors.dropFirst(2)))
     fresh.boot()
@@ -505,9 +491,7 @@ final class CoordinatorChunkedTests: XCTestCase {
     let recreated = fresh.transport.created.compactMap { ChunkedEngine.parsePartDescription($0.taskDescription)?.part }
     XCTAssertEqual(recreated.sorted(), [0, 1], "every pending part gets its task again")
   }
-  // MARK: - Part slices
 
-  /// The part indexes of `tasks`, sorted.
   private func parts(_ tasks: [FakeTask]) -> [Int] {
     tasks.compactMap { ChunkedEngine.parsePartDescription($0.taskDescription)?.part }.sorted()
   }
@@ -524,7 +508,6 @@ final class CoordinatorChunkedTests: XCTestCase {
       .filter { $0.hasPrefix("part-") }.sorted()
   }
 
-  // 6 parts of 10 bytes and a 20-byte budget: 3 slices of 2 parts.
   private func enqueueSixPartsInThreeSlices(id: String = "cap", extra: [String: Any] = [:]) throws {
     h.sliceBytes = 20
     _ = try h.enqueue(h.chunkedRaw(id: id, size: 60, parts: 6, extra: extra)).get()
@@ -533,7 +516,6 @@ final class CoordinatorChunkedTests: XCTestCase {
   func testAnEnqueueAfterAChunkedEnqueueResolvesBeforeEveryPartHasATask() throws {
     h.sliceBytes = 20
     var partTasksAtResolve: Int?
-    // As Diana does: the metadata mutate() right after the file mutate() resolves.
     h.coordinator.enqueue(h.chunkedRaw(id: "cap", size: 60, parts: 6), resolve: { [unowned self] _ in
       self.h.coordinator.enqueue(self.h.dataRaw(id: "meta"), resolve: { [unowned self] _ in
         partTasksAtResolve = self.partTasks().count
@@ -565,8 +547,8 @@ final class CoordinatorChunkedTests: XCTestCase {
   func testAPartThatCompletesBetweenSlicesGetsNoSecondTask() throws {
     h.holdSlices = true
     try enqueueSixPartsInThreeSlices()
-    h.complete(try XCTUnwrap(partTask(0)), status: 500) // a delayed retry holds the slot
-    h.complete(try XCTUnwrap(partTask(1))) // accepted: its refill builds the next slice
+    h.complete(try XCTUnwrap(partTask(0)), status: 500)
+    h.complete(try XCTUnwrap(partTask(1)))
     XCTAssertEqual(parts(h.transport.live), [0, 2, 3])
     XCTAssertEqual(h.heldSlices.count, 1, "the refill did not queue a second continuation")
     h.runHeldSlices()
@@ -628,9 +610,6 @@ final class CoordinatorChunkedTests: XCTestCase {
     XCTAssertTrue(h.sink.settled.isEmpty)
   }
 
-  // An entry an earlier version stored keeps its expiresAt until it is
-  // queued again. These tests write a past one into the stored entry.
-
   func testAStoredPastExpiresAtDoesNotStopTheBuildBetweenSlices() throws {
     h.holdSlices = true
     try enqueueSixPartsInThreeSlices()
@@ -651,8 +630,6 @@ final class CoordinatorChunkedTests: XCTestCase {
     XCTAssertTrue(h.sink.settled.isEmpty)
   }
 
-  /// Slice 1 has tasks and TaskMap keys; the process dies with the rest
-  /// queued. Returns a new process over the same disk, before boot.
   private func crashAfterTheFirstSlice() throws -> (fresh: Harness, survivors: [FakeTask]) {
     h.holdSlices = true
     try enqueueSixPartsInThreeSlices()
@@ -679,8 +656,6 @@ final class CoordinatorChunkedTests: XCTestCase {
 
   func testACrashBeforeTheTaskMapWriteIsRepairedFromTheDescriptions() throws {
     let (fresh, survivors) = try crashAfterTheFirstSlice()
-    // The process died after creating slice 1's tasks, before its TaskMap
-    // write: the daemon holds them, the map does not name them.
     let map = TaskMap(fileURL: fresh.map.fileURL)
     survivors.forEach { map.removeKey($0.key) }
     fresh.relaunch(daemonTasks: survivors)
@@ -731,7 +706,6 @@ final class CoordinatorChunkedTests: XCTestCase {
     XCTAssertNil(h.row("cap")?["nextAttemptAt"], "parts 2 and 3 send now")
   }
 
-  /// The app becomes active, and the replace delay passes.
   private func activate() {
     h.becomeActive()
     h.advance(Double(QueueCoordinator.replaceDelayMs))
@@ -774,10 +748,9 @@ final class CoordinatorChunkedTests: XCTestCase {
   func testAReplaceSliceWithNothingLeftToReplaceStillContinuesTheBuild() throws {
     h.holdSlices = true
     try enqueueSixPartsInThreeSlices()
-    h.runHeldSlice() // parts 2 and 3; the block for 4 and 5 waits
+    h.runHeldSlice()
     XCTAssertEqual(parts(h.transport.live), [0, 1, 2, 3])
-    activate() // replaces 0 and 1 now; 2 and 3 wait for the queued block
-    // Before that block runs, 2 and 3 fail and their retries hold the slots.
+    activate()
     h.complete(try XCTUnwrap(partTask(2)), status: 503)
     h.complete(try XCTUnwrap(partTask(3)), status: 503)
     h.runHeldSlices()
@@ -789,9 +762,9 @@ final class CoordinatorChunkedTests: XCTestCase {
     h.drainAll()
     let old = h.transport.live
     h.holdSlices = true
-    activate() // replaces 0 and 1; 2 to 5 wait for their slices
+    activate()
     let sending = try XCTUnwrap(old.first { parts([$0]) == [2] })
-    sending.bytesSent = 4 // the daemon started it meanwhile
+    sending.bytesSent = 4
     h.runHeldSlices()
     XCTAssertFalse(sending.cancelled, "a task that sends is never replaced")
     XCTAssertEqual(parts(old.filter(\.isLive)), [2])
@@ -805,9 +778,7 @@ final class CoordinatorChunkedTests: XCTestCase {
     h.holdSlices = true
     activate()
     let created = h.transport.created.count
-    // The same body: a live resume, nothing changes.
     _ = try h.enqueue(h.chunkedRaw(id: "cap", size: 60, parts: 6, source: h.root.appendingPathComponent("x"))).get()
-    // A different body while running rejects.
     guard case .failure(let e) = h.enqueue(h.chunkedRaw(id: "cap", size: 60, parts: 6,
                                                          urlPrefix: "https://other.test/")) else {
       return XCTFail("a different body was accepted")
@@ -844,7 +815,6 @@ final class CoordinatorChunkedTests: XCTestCase {
     for id in ["a", "b", "c"] { _ = try h.enqueue(h.chunkedRaw(id: id, size: 60, parts: 6)).get() }
     XCTAssertEqual(partTasks().count, 6, "slice 1 of each")
     XCTAssertEqual(h.heldSlices.count, 3)
-    // The three next slices go on the queue, then the small request.
     h.requeueHeldSlices()
     var partTasksAtResolve: Int?
     h.coordinator.enqueue(h.dataRaw(id: "meta"), resolve: { [unowned self] _ in
@@ -863,8 +833,6 @@ final class CoordinatorChunkedTests: XCTestCase {
   func testAShortWakeNeverCutsAGraceWaitShort() throws {
     h.holdSlices = true
     try enqueueSixPartsInThreeSlices()
-    // Part 1's task finished while the app was dead: its key stays, the
-    // daemon no longer holds it, and its completion may still replay.
     let survivor = try XCTUnwrap(partTask(0))
     let fresh = Harness(root: h.root)
     fresh.sliceBytes = 20
@@ -896,8 +864,6 @@ final class CoordinatorChunkedTests: XCTestCase {
     XCTAssertEqual(parts(h.transport.live), [0, 1, 2, 3, 4, 5])
   }
 
-  /// The blob became shorter than a part while the app was dead: the
-  /// launch refill settles the entry, and the adopted tasks stop unsent.
   func testAnAdoptedTaskWhoseEntrySettlesAtLaunchIsNotResumed() throws {
     let (fresh, survivors) = try crashAfterTheFirstSlice()
     let blob = try XCTUnwrap(fresh.entry("cap").flatMap { e in e.bodyPath.map { fresh.store.fileURL("cap", $0) } })
@@ -919,9 +885,6 @@ final class CoordinatorChunkedTests: XCTestCase {
     XCTAssertEqual(parts(fresh.transport.created), [2, 3, 4, 5])
   }
 
-  /// The blob became shorter than a part before an activation: the
-  /// replace slice settles the entry, the old tasks stop, and no new part
-  /// task is made.
   func testAnEntryThatSettlesInsideAReplaceSliceGetsNoNewPartTask() throws {
     try enqueueSixPartsInThreeSlices()
     h.drainAll()
@@ -995,14 +958,9 @@ final class CoordinatorChunkedTests: XCTestCase {
   }
 }
 
-/// `RNBGU_PERF=1 swift test --filter ChunkedPerfTests`. Writes about 1.2 GB
-/// to the temp directory, so it does not run by default.
 final class ChunkedPerfTests: XCTestCase {
   private static let mib = 1 << 20
 
-  /// The time from the resolve of a 200 MiB chunked enqueue (10 parts of 20
-  /// MiB) to the resolve of the enqueue that follows it at once. Real part
-  /// files, fake sessions: it leaves out nsurlsessiond.
   private func nextEnqueueMs(sliceBytes: Int64?) throws -> Double {
     let h = Harness()
     defer { try? FileManager.default.removeItem(at: h.root) }
@@ -1036,7 +994,6 @@ final class ChunkedPerfTests: XCTestCase {
     try XCTSkipUnless(ProcessInfo.processInfo.environment["RNBGU_PERF"] == "1", "set RNBGU_PERF=1 to run")
     func median(_ v: [Double]) -> Double { v.sorted()[v.count / 2] }
     let sliced = try (0..<3).map { _ in try nextEnqueueMs(sliceBytes: nil) }
-    // Int64.max puts every part in one slice: the build before slices.
     let whole = try (0..<3).map { _ in try nextEnqueueMs(sliceBytes: .max) }
     print(String(format: "RNBGU_PERF nextMs: sliced median %.1f ms %@; one block median %.1f ms %@",
                  median(sliced), sliced.description, median(whole), whole.description))

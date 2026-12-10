@@ -45,7 +45,6 @@ class EntryTransitionsTest {
   fun `resume returns to awaiting-auth only when the parked generation is the entry's own`() {
     val paused = entry(state = EntryState.PAUSED, parkedGeneration = 3).copy(headerGeneration = 3)
     assertEquals(EntryState.AWAITING_AUTH, EntryTransitions.toResumed(paused, now = 9).state)
-    // updateHeaders() saved newer headers with the entry.
     val stale = EntryTransitions.toResumed(paused.copy(headerGeneration = 4), now = 9)
     assertEquals(EntryState.QUEUED, stale.state)
     assertNull(stale.parkedGeneration)
@@ -112,7 +111,6 @@ class EnqueueRulesTest {
     assertEquals(EnqueueRules.Action.AdoptV9(v9, 1), decide(null, v9 = v9))
     val legacy = entry(legacy = true, descriptor = null, body = null)
     assertEquals(EnqueueRules.Action.Replace, decide(legacy))
-    // A legacy row over a v9 manifest: adopt it, one generation up.
     assertEquals(EnqueueRules.Action.AdoptV9(v9, 2), decide(legacy, v9 = v9))
     assertEquals(EnqueueRules.Action.ReEmit("ev"), decide(entry(state = EntryState.COMPLETED, settledEventId = "ev")))
     assertEquals(EnqueueRules.Action.Replace, decide(entry(state = EntryState.COMPLETED, settledEventId = "ev"), hasRecord = false))
@@ -146,11 +144,11 @@ class EnqueueRulesTest {
     assertTrue(next.descriptor!!.parts!![0].accepted)
     assertEquals(10, next.bytesSent)
     assertEquals(4, next.attempts)
-    assertEquals(QueueEntry.NO_DEADLINE, next.expiresAt) // an earlier version that reads it does not expire it
+    assertEquals(QueueEntry.NO_DEADLINE, next.expiresAt)
     assertEquals("""{"n":2}""", next.varsJson)
     assertEquals(5, next.headerGeneration)
     assertNull(next.parkedGeneration)
-    assertEquals(1, next.generation) // a live entry keeps its life
+    assertEquals(1, next.generation)
   }
 
   @Test
@@ -207,13 +205,10 @@ class EnqueueRulesTest {
     assertEquals(1, EnqueueRules.preStageGeneration(null, create, desc(file = "/f")))
     assertEquals(3, EnqueueRules.preStageGeneration(entry(state = EntryState.ERROR, generation = 2), replace, json))
     assertEquals(2, EnqueueRules.preStageGeneration(entry(state = EntryState.PAUSED), replace, json))
-    // A worker can take a queued entry meanwhile, and a running one is the worker's.
     assertNull(EnqueueRules.preStageGeneration(entry(state = EntryState.QUEUED), replace, json))
     assertNull(EnqueueRules.preStageGeneration(entry(state = EntryState.RUNNING), replace, json))
-    // A chunked move and a bodiless request stage under the lock.
     assertNull(EnqueueRules.preStageGeneration(null, create, desc(url = null, file = "/f", parts = listOf(part(0, 10)))))
     assertNull(EnqueueRules.preStageGeneration(null, create, desc()))
-    // Nothing to stage.
     assertNull(EnqueueRules.preStageGeneration(entry(), EnqueueRules.Action.Resume, json))
     assertNull(EnqueueRules.preStageGeneration(entry(), EnqueueRules.Action.RejectRunning, json))
   }

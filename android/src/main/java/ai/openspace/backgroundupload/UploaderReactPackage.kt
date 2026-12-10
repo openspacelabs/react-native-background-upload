@@ -17,9 +17,6 @@ class UploaderReactPackage : BaseReactPackage() {
         name = UploaderModule.NAME,
         className = UploaderModule.NAME,
         canOverrideExistingModule = false,
-        // Created on first JS access. Uploads outlive the module (WorkManager
-        // runs them, the journal records their outcomes), so nothing is lost by
-        // not constructing it at startup.
         needsEagerInit = false,
         isCxxModule = false,
         isTurboModule = true,

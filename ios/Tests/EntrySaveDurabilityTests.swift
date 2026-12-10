@@ -1,8 +1,6 @@
 import XCTest
 @testable import RNBGUCore
 
-/// Writes survive a power loss: the directory sync after each rename, and
-/// the boot promotion of a lone entry.json.tmp.
 final class EntrySaveDurabilityTests: XCTestCase {
   private var h: Harness!
 
@@ -18,8 +16,6 @@ final class EntrySaveDurabilityTests: XCTestCase {
   private func entryURL(_ id: String) -> URL { h.store.fileURL(id, QueueStore.entryName) }
   private func tmpURL(_ id: String) -> URL { FileIO.tmpURL(for: entryURL(id)) }
 
-  /// What a power loss before the directory sync can leave: the complete
-  /// tmp, and no entry.json.
   private func undoRename(_ id: String) throws {
     try FileManager.default.moveItem(at: entryURL(id), to: tmpURL(id))
   }
@@ -27,8 +23,6 @@ final class EntrySaveDurabilityTests: XCTestCase {
   private func errorKind(_ settled: [String: Any]?) -> String? {
     (settled?["error"] as? [String: Any])?["errorKind"] as? String
   }
-
-  // MARK: - Directory sync after every atomic write
 
   func testAnAtomicWriteSyncsItsDirectoryAfterTheRename() throws {
     let target = h.root.appendingPathComponent("file.json")
@@ -46,8 +40,6 @@ final class EntrySaveDurabilityTests: XCTestCase {
     h.boot()
     let dir = h.store.dir("a").standardizedFileURL
     let root = h.store.root.standardizedFileURL
-    // For each sync of the entry directory or the root: which one, and
-    // whether entry.json and entry.json.tmp were there.
     var synced: [(url: URL, entry: Bool, tmp: Bool)] = []
     FileIO.syncDirectory = { [unowned self] url in
       let u = url.standardizedFileURL
@@ -56,8 +48,6 @@ final class EntrySaveDurabilityTests: XCTestCase {
     }
     _ = try h.enqueue(h.dataRaw(id: "a")).get()
     XCTAssertEqual(h.entry("a")?.state, .running)
-    // The staged body (no entry yet), the first save (then the root, which
-    // holds the new directory's name), and the issue's save.
     XCTAssertEqual(synced.map(\.url), [dir, dir, root, dir])
     XCTAssertEqual(synced.map(\.entry), [false, true, true, true], "each entry sync follows its rename")
     XCTAssertEqual(synced.map(\.tmp), [false, false, false, false])
@@ -69,8 +59,6 @@ final class EntrySaveDurabilityTests: XCTestCase {
     let task = try XCTUnwrap(h.transport.live.first)
     let journalDir = h.root.appendingPathComponent("events").standardizedFileURL
     let dir = h.store.dir("a").standardizedFileURL
-    // In order: each journal sync with the outcome files there, and each
-    // entry sync with the entry's state.
     var synced: [String] = []
     FileIO.syncDirectory = { [unowned self] url in
       let u = url.standardizedFileURL
@@ -78,7 +66,6 @@ final class EntrySaveDurabilityTests: XCTestCase {
         let files = (try? FileManager.default.contentsOfDirectory(atPath: u.path)) ?? []
         synced.append("journal:" + files.filter { $0.hasSuffix(".json") }.count.description)
       } else if u == dir {
-        // Read the file directly: the sync runs inside the store's queue.
         let saved = (try? Data(contentsOf: self.entryURL("a")))
           .flatMap { try? JSONDecoder().decode(QueueEntry.self, from: $0) }
         synced.append("entry:" + (saved?.state.rawValue ?? "none"))
@@ -114,7 +101,6 @@ final class EntrySaveDurabilityTests: XCTestCase {
 
   func testAFailedWriteDeletesItsTmp() throws {
     let target = h.root.appendingPathComponent("target")
-    // A non-empty directory at the target makes the rename fail.
     writeFile(target.appendingPathComponent("x"), "x")
     XCTAssertThrowsError(try FileIO.writeAtomically(Data("{}".utf8), to: target))
     XCTAssertFalse(FileIO.exists(FileIO.tmpURL(for: target)))
@@ -123,7 +109,6 @@ final class EntrySaveDurabilityTests: XCTestCase {
   func testAFailedWriteSyncsItsDirectoryOnceAfterTheTmpIsGone() throws {
     let target = h.root.appendingPathComponent("target")
     let tmp = FileIO.tmpURL(for: target)
-    // A non-empty directory at the target makes the rename fail.
     writeFile(target.appendingPathComponent("x"), "x")
     var synced: [(url: URL, tmp: Bool)] = []
     FileIO.syncDirectory = { synced.append(($0.standardizedFileURL, FileIO.exists(tmp))) }
@@ -134,7 +119,7 @@ final class EntrySaveDurabilityTests: XCTestCase {
   }
 
   func testARejectedFirstSaveLeavesNoTmpForBootToPromote() throws {
-    writeFile(entryURL("a").appendingPathComponent("x"), "x") // the rename onto entry.json fails
+    writeFile(entryURL("a").appendingPathComponent("x"), "x")
     guard case .failure(let error) = h.enqueue(h.dataRaw(id: "a")) else { return XCTFail("enqueue resolved") }
     XCTAssertEqual(error.code, "E_STORAGE")
     XCTAssertFalse(FileIO.exists(tmpURL("a")))
@@ -143,8 +128,6 @@ final class EntrySaveDurabilityTests: XCTestCase {
     XCTAssertNil(fresh.entry("a"), "a rejected request does not come back")
     XCTAssertTrue(fresh.transport.created.isEmpty)
   }
-
-  // MARK: - Boot promotion
 
   func testALoneTmpIsPromotedAtBootAndTheRequestRuns() throws {
     _ = try h.enqueue(h.dataRaw(id: "a")).get()
@@ -178,7 +161,6 @@ final class EntrySaveDurabilityTests: XCTestCase {
     let fresh = Harness(root: h.root)
     fresh.boot()
     XCTAssertEqual(fresh.transport.live.count, 1)
-    // The app never saw the first enqueue resolve, so it calls again.
     XCTAssertEqual(try fresh.enqueue(fresh.dataRaw(id: "a")).get(), "a")
     XCTAssertEqual(fresh.transport.live.count, 1, "the running attempt keeps going")
     XCTAssertEqual(fresh.entry("a")?.attempts, 1)
@@ -212,7 +194,7 @@ final class EntrySaveDurabilityTests: XCTestCase {
   }
 
   func testATmpThatDoesNotDecodeIsLeftAlone() throws {
-    writeFile(tmpURL("a"), #"{"id":"a","state":"#) // cut short
+    writeFile(tmpURL("a"), #"{"id":"a","state":"#)
     writeFile(h.store.fileURL("a", "body-1"), "{}")
     let fresh = Harness(root: h.root)
     fresh.boot()
@@ -225,7 +207,6 @@ final class EntrySaveDurabilityTests: XCTestCase {
   func testATmpOfAnotherIdIsLeftAlone() throws {
     _ = try h.enqueue(h.dataRaw(id: "a")).get()
     try undoRename("a")
-    // The same file under the directory of another id.
     let other = h.store.dir("b").appendingPathComponent(QueueStore.entryName + ".tmp")
     try FileManager.default.createDirectory(at: h.store.dir("b"), withIntermediateDirectories: true)
     try FileManager.default.moveItem(at: tmpURL("a"), to: other)
@@ -238,7 +219,7 @@ final class EntrySaveDurabilityTests: XCTestCase {
   func testATmpNextToAReadableEntryIsDeletedAndTheEntryWins() throws {
     _ = try h.enqueue(h.dataRaw(id: "a")).get()
     var later = try XCTUnwrap(h.entry("a"))
-    later.state = .cancelled // a later save that did not finish
+    later.state = .cancelled
     try QueueStore.encode(later).write(to: tmpURL("a"))
     let fresh = Harness(root: h.root)
     XCTAssertEqual(fresh.entry("a")?.state, .queued, "entry.json wins")
@@ -272,11 +253,9 @@ final class EntrySaveDurabilityTests: XCTestCase {
   }
 
   func testSetAsideAndV9DirectoriesAreNotTouched() throws {
-    // A v9 directory: a manifest and its blob, no entry file.
     let v9 = h.store.dir("v9")
     writeFile(v9.appendingPathComponent(QueueStore.manifestName), "{}")
     writeFile(v9.appendingPathComponent(ChunkedManifestV9.blobName), bytes: 10)
-    // A set-aside directory holding a lone tmp.
     _ = try h.enqueue(h.dataRaw(id: "a")).get()
     try undoRename("a")
     let aside = h.store.root.appendingPathComponent(".forget-x", isDirectory: true)

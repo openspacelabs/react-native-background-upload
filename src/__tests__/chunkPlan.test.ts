@@ -43,7 +43,6 @@ describe('chunkPlan', () => {
     const ranges = chunkPlan(size);
     assertContiguousCovering(ranges, size);
     expect(ranges).toHaveLength(2);
-    // The documented ceiling: the last chunk can reach max + min - 1.
     expect(ranges[1].end - ranges[1].start).toBe(MAX + MIN - 1);
   });
 
@@ -72,9 +71,6 @@ describe('chunkPlan', () => {
     expect(() => chunkPlan(100, { min: 8, max: 4 })).toThrow(/max/);
   });
 
-  // A scaled-down min/max sweep over every size from 1 byte to 10×max. It
-  // shows that the shape properties hold at every boundary, not only at the
-  // sampled sizes above.
   it('every plan is contiguous, covering, and never has a tiny part', () => {
     const min = 8;
     const max = 20;
@@ -85,8 +81,6 @@ describe('chunkPlan', () => {
         const len = r.end - r.start;
         expect(len).toBeGreaterThan(0);
         expect(len).toBeLessThanOrEqual(max + min - 1);
-        // In a multi-part plan, every part meets the server minimum. Only a
-        // whole file smaller than min can be under it, as its only part.
         if (ranges.length > 1) {
           expect(len).toBeGreaterThanOrEqual(min);
         }

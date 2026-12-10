@@ -30,7 +30,6 @@ class QueueStoreTest {
       parkedGeneration = 2,
     )
     store(dir).save(e)
-    // A new instance over the same dir is what a process relaunch looks like.
     assertEquals(e, store(dir).load("e1"))
   }
 
@@ -65,7 +64,7 @@ class QueueStoreTest {
     val s = store()
     s.entryDir("e1").mkdirs()
     File(s.entryDir("e1"), QueueStore.ENTRY_FILE).writeText("""{"id":"e1","key":"k","state":"queued"}""")
-    assertNull(s.load("e1")) // not legacy, and no descriptor or body
+    assertNull(s.load("e1"))
   }
 
   @Test
@@ -136,9 +135,6 @@ class QueueStoreTest {
 
   @Test
   fun `compute holds the lock across load, transform, and save`() {
-    // A module transition and a worker's update race. If the lock did not
-    // span all three steps, the update could land between load and save and
-    // be erased. The update must block while the transform runs.
     val s = store()
     s.save(entry(descriptor = desc(url = null, file = "/f", parts = listOf(part(0, 10), part(10, 20)))))
     val inTransform = CountDownLatch(1)
@@ -154,7 +150,6 @@ class QueueStoreTest {
     val updating = Thread {
       s.update("e1") { e -> e.copy(descriptor = e.descriptor!!.copy(parts = ChunkedParts.withAccepted(e.descriptor.parts!!, 0))) }
     }.apply { start() }
-    // Without the lock the update finishes (TERMINATED) while the transform waits.
     val deadline = System.currentTimeMillis() + 5_000
     while (updating.state != Thread.State.BLOCKED && updating.state != Thread.State.TERMINATED &&
       System.currentTimeMillis() < deadline
@@ -211,7 +206,6 @@ class QueueStoreTest {
     assertEquals(listOf("a", "b"), index.snapshot().map { it.id })
     s.remove("a")
     assertEquals(listOf("b"), index.snapshot().map { it.id })
-    // A process relaunch: a fresh index loaded from disk.
     val fresh = RequestIndex()
     QueueStore(dir, fresh).loadIndex()
     assertEquals(listOf("error"), fresh.snapshot().map { it.state })
@@ -228,13 +222,10 @@ class QueueStoreTest {
     assertEquals(setOf("entry.json", "body-2.json"), dir.list()!!.toSet())
   }
 
-  // MARK: - crash mid-write
-
   @Test
   fun `crash mid-write (a) a partial entry tmp next to a valid entry`() {
     val s = store()
     s.save(entry(attempts = 1))
-    // The process died while writing the next version: only the tmp is partial.
     File(s.entryDir("e1"), "entry.json.tmp").writeText("""{"id":"e1","key":"no""")
     assertEquals(1, s.load("e1")!!.attempts)
     s.save(entry(attempts = 2))
@@ -250,7 +241,6 @@ class QueueStoreTest {
     File(dir, "body-1.json").writeText("{\"a\":1}")
     assertEquals(emptyList<QueueEntry>(), s.all())
     assertNull(s.load("e1"))
-    // The next create saves an entry and prunes what it does not use.
     val e = entry(body = StagedBody(StagedBody.JSON, "body-1.json", null, 7))
     s.save(e)
     s.pruneUnreferenced(e)
@@ -272,7 +262,6 @@ class QueueStoreTest {
 
   @Test
   fun `a failed rename says why and leaves no tmp file`() {
-    // A non-empty directory where the target goes: rename(2) refuses it.
     val target = File(tmp.newFolder(), "entry.json").apply { mkdir(); File(this, "x").writeText("x") }
     val e = assertThrows(IOException::class.java) { AtomicFiles.writeText(target, "new") }
     assertTrue(e.javaClass.name, e is java.nio.file.FileSystemException)

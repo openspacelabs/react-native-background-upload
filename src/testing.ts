@@ -208,7 +208,6 @@ export type FakeNative = Spec & {
   reset: () => void;
 };
 
-/** The subscription a codegen event emitter returns. */
 type Subscription = ReturnType<Spec['onState']>;
 
 type Emitter<T> = {
@@ -220,7 +219,6 @@ type Emitter<T> = {
 const makeEmitter = <T>(): Emitter<T> => {
   const handlers: Array<(event: T) => void | Promise<void>> = [];
   return {
-    // Each subscription has its own entry, so remove() drops only that one.
     subscribe: (handler) => {
       const entry = (event: T) => handler(event);
       handlers.push(entry);
@@ -230,8 +228,6 @@ const makeEmitter = <T>(): Emitter<T> => {
           handlers.splice(index, 1);
         }
       };
-      // RN's legacy typings add eventType, key and subscriber to the
-      // subscription. A codegen emitter returns only remove() at runtime.
       return { remove } as unknown as Subscription;
     },
     fire: (event) => {
@@ -243,7 +239,6 @@ const makeEmitter = <T>(): Emitter<T> => {
   };
 };
 
-// Process-wide, so two fakes never mint the same eventId.
 let eventCounter = 0;
 const nextEventId = (): string => {
   eventCounter += 1;
@@ -298,15 +293,11 @@ export const createFakeNative = (
     setWifiOnly: [],
     updateHeaders: [],
   };
-  // The pause model: the whole-queue gate and the paused-keys set.
   let pausedAll = false;
   const pausedKeys = new Set<string>();
   const isPaused = (key: string): boolean =>
     pausedAll || pausedKeys.has(key);
   const failures = new Map<FailableMethod, Error[]>();
-  // Native runs enqueue calls one at a time. A hold waits for its call in
-  // `holds`. Calls wait in `waiting`, in order, while a held call at the
-  // head has not been released.
   type Hold = { released: boolean; dropped: boolean };
   type WaitingCall = {
     input: object;
@@ -329,7 +320,6 @@ export const createFakeNative = (
     return queue?.shift();
   };
 
-  /** Runs `body` unless a failure is queued for `method`. */
   const run = async <T>(method: FailableMethod, body: () => T): Promise<T> => {
     const failure = takeFailure(method);
     if (failure) {
@@ -412,7 +402,6 @@ export const createFakeNative = (
     }
   };
 
-  /** Native's order: journal, move the row, then emit to live listeners. */
   const journalAndEmit = (event: SettledEvent): void => {
     const live = settled.count() > 0;
     const journaled: SettledEvent = live ? event : { ...event, deliveries: 0 };
@@ -476,7 +465,6 @@ export const createFakeNative = (
       return raw.id;
     });
 
-  /** Runs waiting calls in order, up to a held call not yet released. */
   const drainWaiting = (): void => {
     for (;;) {
       const next = waiting[0];
@@ -528,7 +516,6 @@ export const createFakeNative = (
         });
       }),
 
-    // A row stays paused while the other scope still pauses it.
     resume: (input) =>
       run('resume', () => {
         const scope = input as PauseScope;
@@ -558,7 +545,6 @@ export const createFakeNative = (
           );
           return;
         }
-        // A settled entry is forgotten now, with its unacked outcomes.
         rows.delete(id);
         for (let i = journal.length - 1; i >= 0; i--) {
           if (journal[i]?.id === id) {
@@ -585,7 +571,6 @@ export const createFakeNative = (
       return Array.from(rows.values(), (row) => ({ ...row }));
     },
 
-    // Each replay counts as one more delivery, as native counts it.
     getUnacknowledgedEvents: () =>
       run('getUnacknowledgedEvents', () =>
         journal.map((event, index) => {
@@ -605,8 +590,6 @@ export const createFakeNative = (
           }
           const [event] = journal.splice(index, 1);
           const row = event ? rows.get(event.id) : undefined;
-          // An acked completed or cancelled outcome forgets its row. An error
-          // row stays until cancel() or a same-id enqueue().
           if (
             event &&
             row &&
@@ -617,14 +600,6 @@ export const createFakeNative = (
           }
         });
       });
-      // Waiters resolve after the journal and rows are up to date, and one
-      // promise turn after the caller's own continuation on this promise.
-      // So when settle() resolves, the client has handled the ack too, for
-      // example dropped the row from its row cache. This depends on
-      // delivery's ack() handling the ack in the turn after ackEvents()
-      // resolves (see the comment there). A macrotask would not depend on it,
-      // but it would make settle() wait on timers, which Jest fake timers
-      // hold.
       void acked
         .then(() => undefined)
         .then(() => {
@@ -755,7 +730,6 @@ export const createFakeNative = (
       });
       holds.length = 0;
       waiting.length = 0;
-      // Each waiter clears its own timer and resolves its settle().
       ackWaiters.forEach((waiter) => waiter());
       ackWaiters.clear();
     },

@@ -100,7 +100,7 @@ final class EventJournalTests: XCTestCase {
     journal.append(event("2", id: "b"))
     try journal.removeForId("a")
     XCTAssertEqual(journal.unacknowledged().map(\.eventId), ["2"])
-    try journal.removeForId("a") // nothing left: not an error
+    try journal.removeForId("a")
   }
 
   func testRemoveForIdThrowsWhenAFileCannotBeDeleted() {
@@ -119,8 +119,7 @@ final class EventJournalTests: XCTestCase {
     let small = EventJournal.decodeBody(Data("hi".utf8))
     XCTAssertEqual(small.body, "hi")
     XCTAssertFalse(small.truncated)
-    // A cut inside a multi-byte character backs off to a whole one.
-    let multi = Data("aé".utf8) // 1 + 2 bytes
+    let multi = Data("aé".utf8)
     let cut = EventJournal.decodeBody(multi, cap: 2)
     XCTAssertEqual(cut.body, "a")
     XCTAssertTrue(cut.truncated)

@@ -1,26 +1,9 @@
 package ai.openspace.backgroundupload
 
-/**
- * The same-id rules of enqueue() (plan 5.4), as pure functions. [decide]
- * picks the action; the builders make the next entry from the staged body.
- *
- * | Stored entry                         | Action                                    |
- * | none, no v9 manifest                 | Create                                    |
- * | none, v9 manifest                    | AdoptV9: keep the blob and accepted parts |
- * | legacy row, v9 manifest              | AdoptV9 (generation + 1)                  |
- * | legacy row, no manifest              | Replace (generation + 1)                  |
- * | same body, completed, record present | ReEmit: deliveries + 1, no re-run         |
- * | same body, completed, record gone    | Replace (it was acked)                    |
- * | same body, any other state           | Resume (a settled one reopens: gen + 1,   |
- * |                                      | attempts 0)                               |
- * | different body, running              | RejectRunning (E_RUNNING)                 |
- * | different body, otherwise            | Replace (generation + 1, attempts 0)      |
- */
 object EnqueueRules {
 
   sealed class Action {
     object Create : Action()
-    /** [generation] is 1, or the legacy row's + 1. */
     data class AdoptV9(val manifest: LegacyManifest, val generation: Int) : Action()
     data class ReEmit(val eventId: String) : Action()
     object Resume : Action()
@@ -35,8 +18,6 @@ object EnqueueRules {
     hasRecord: (eventId: String) -> Boolean,
   ): Action {
     if (existing == null) return if (v9 != null) Action.AdoptV9(v9, 1) else Action.Create
-    // An imported v9 outcome row. Its v9 chunked manifest, when present, is
-    // the upload's progress: adopt it, as with no row at all.
     if (existing.legacy) return if (v9 != null) Action.AdoptV9(v9, existing.generation + 1) else Action.Replace
     if (existing.sameBodyAs(incoming)) {
       if (existing.state == EntryState.COMPLETED) {
@@ -48,14 +29,6 @@ object EnqueueRules {
     return if (existing.state == EntryState.RUNNING) Action.RejectRunning else Action.Replace
   }
 
-  /**
-   * The generation to stage a body for before the store lock is taken, or
-   * null to stage under the lock. Only a copied body (JSON, multipart,
-   * file), and only when no worker can change the decision meanwhile: a new
-   * id, or a replace of an entry that a worker can not take (not queued,
-   * not running). A chunked body is a move, which is fast, over a blob that
-   * a worker may be reading, so it always stages under the lock.
-   */
   fun preStageGeneration(existing: QueueEntry?, action: Action, incoming: Descriptor): Int? {
     val copied = incoming.bodyKind.let {
       it == StagedBody.JSON || it == StagedBody.MULTIPART || it == StagedBody.FILE
@@ -70,14 +43,12 @@ object EnqueueRules {
     }
   }
 
-  /** The parts an adopted v9 manifest runs with: its accepted flags when the parts are the same. */
   fun adoptedParts(v9: LegacyManifest, incoming: List<Part>): List<Part> =
     if (ChunkedParts.sameParts(v9.parts, incoming)) ChunkedParts.carryAccepted(v9.parts, incoming)
     else incoming
 
   private fun initialState(paused: Boolean) = if (paused) EntryState.PAUSED else EntryState.QUEUED
 
-  /** A new entry (Create, AdoptV9). [parts] carries adopted accepted flags. */
   fun created(
     p: EntryParsing.Parsed,
     staged: BodyStaging.Staged,
@@ -104,7 +75,6 @@ object EnqueueRules {
     )
   }
 
-  /** AdoptV9: a new entry over the v9 blob, at [generation]; over a legacy row it keeps the row's createdAt. */
   fun adopted(
     p: EntryParsing.Parsed,
     staged: BodyStaging.Staged,
@@ -119,14 +89,6 @@ object EnqueueRules {
     generation = generation,
   )
 
-  /**
-   * Same body. New headers, vars, accept, retry, wifiOnly,
-   * priority, and notification flag replace the stored ones; the body and
-   * accepted parts stay. A settled entry reopens with a fresh generation,
-   * attempts 0 (attempts count the current generation), and no transient
-   * counts; a live one keeps its counts, the parts' included. A running one stays
-   * running (the worker reads the new headers before its next attempt).
-   */
   fun resumed(
     existing: QueueEntry,
     p: EntryParsing.Parsed,
@@ -154,7 +116,6 @@ object EnqueueRules {
       state = if (running) EntryState.RUNNING else initialState(paused),
       attempts = if (reopen) 0 else existing.attempts,
       bytesSent = parts?.let { ChunkedParts.acceptedBytes(it) } ?: if (running) existing.bytesSent else 0L,
-      // Not read here. Written so that a downgrade does not expire the entry.
       expiresAt = QueueEntry.NO_DEADLINE,
       updatedAt = now,
       nextAttemptAt = null,
@@ -167,7 +128,6 @@ object EnqueueRules {
     )
   }
 
-  /** Different body (or over a legacy or acked row). A new life over the same id. */
   fun replaced(
     existing: QueueEntry,
     p: EntryParsing.Parsed,

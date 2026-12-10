@@ -30,7 +30,6 @@ class NotificationConfigTest {
     assertEquals(NotificationConfig.DEFAULTS, NotificationConfig.fromJson("]["))
   }
 
-  // A blob from a build with fewer fields must not make the other fields null.
   @Test
   fun `fields missing from a stored blob fall back individually`() {
     val config = NotificationConfig.fromJson("""{"notificationTitle":"Custom"}""")
@@ -43,9 +42,6 @@ class NotificationConfigTest {
     )
   }
 
-  // This is the same derivation that v8 applied to the per-upload option. Thus
-  // an app that gives its old notificationId to configure() keeps the same
-  // system notification.
   @Test
   fun `the system notification id derives from the configured string`() {
     assertEquals("my-id".hashCode(), configured.systemNotificationId)

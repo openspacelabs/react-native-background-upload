@@ -30,11 +30,6 @@ import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 import kotlin.coroutines.CoroutineContext
 
-/**
- * A plain HTTP/1.1 server on a local socket. It reads one request at a time
- * on a connection, waits [delayMs], and answers 200 "ok". With [truncate] it
- * promises 10 body bytes, sends 2, and closes.
- */
 private class TinyServer(private val delayMs: Long = 0, private val truncate: Boolean = false) : AutoCloseable {
   private val server = ServerSocket(0)
   val port: Int get() = server.localPort
@@ -81,7 +76,6 @@ private class TinyServer(private val delayMs: Long = 0, private val truncate: Bo
         if (truncate) return
       }
     } catch (e: IOException) {
-      // The client went away.
     } finally {
       runCatching { s.close() }
     }
@@ -90,7 +84,6 @@ private class TinyServer(private val delayMs: Long = 0, private val truncate: Bo
   override fun close() = server.close()
 }
 
-/** A dispatcher that only queues. The test runs the tasks by hand, so it decides when the coroutine runs again. */
 private class ManualDispatcher : CoroutineDispatcher() {
   private val queue = ConcurrentLinkedQueue<Runnable>()
 
@@ -102,7 +95,6 @@ private class ManualDispatcher : CoroutineDispatcher() {
     while (true) (queue.poll() ?: return).run()
   }
 
-  /** Waits until another thread queued a task: the OkHttp callback resumed the coroutine. */
   fun awaitTask(ms: Long = 10_000) {
     val end = System.currentTimeMillis() + ms
     while (queue.isEmpty()) {
@@ -112,9 +104,7 @@ private class ManualDispatcher : CoroutineDispatcher() {
   }
 }
 
-/** awaitResponse (through okhttpSend) against real OkHttp and a local socket server. */
 class AwaitResponseTest {
-  // The library's client with its own dispatcher and pool, so the counts here are this test's own.
   private val client: OkHttpClient = uploadHttpClient.newBuilder()
     .dispatcher(Dispatcher())
     .connectionPool(ConnectionPool())
@@ -139,17 +129,15 @@ class AwaitResponseTest {
       val job = CoroutineScope(dispatcher + Job()).launch {
         got = okhttpSend(client, request(server.port)) {}
       }
-      dispatcher.pump() // runs to the suspension in awaitLanded; the call is enqueued
+      dispatcher.pump()
       assertTrue(server.answered.await(10, TimeUnit.SECONDS))
-      dispatcher.awaitTask() // OkHttp read the response and resumed; the coroutine waits to run
-      job.cancel() // the stop, before the coroutine runs again
+      dispatcher.awaitTask()
+      job.cancel()
       dispatcher.pump()
       assertEquals(200, got?.code)
       assertEquals("ok", got?.body)
       assertEquals(1, server.requests.get())
 
-      // The call.cancel() from the stop ran after the response was read and
-      // closed, so the pooled connection still works.
       val again = runBlocking { okhttpSend(client, request(server.port)) {} }
       assertEquals(200, again.code)
       assertEquals(2, server.requests.get())
@@ -170,7 +158,6 @@ class AwaitResponseTest {
         withTimeout(5_000) { job.join() }
       }
       assertTrue(thrown is CancellationException)
-      // call.cancel() ended the call: OkHttp runs nothing for it.
       val end = System.currentTimeMillis() + 5_000
       while (client.dispatcher.runningCallsCount() > 0 && System.currentTimeMillis() < end) Thread.sleep(10)
       assertEquals(0, client.dispatcher.runningCallsCount())
@@ -205,10 +192,9 @@ class AwaitResponseTest {
       }
       dispatcher.pump()
       assertTrue(server.answered.await(10, TimeUnit.SECONDS))
-      dispatcher.awaitTask() // the read failed and resumed the coroutine with it
+      dispatcher.awaitTask()
       job.cancel()
       dispatcher.pump()
-      // The failure comes through as a transport failure, not as a response.
       assertNull(got)
       assertTrue("expected an IOException, got $thrown", thrown is IOException)
     }

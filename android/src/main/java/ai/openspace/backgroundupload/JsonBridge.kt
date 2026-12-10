@@ -17,21 +17,9 @@ import java.io.StringReader
 import kotlin.math.abs
 import kotlin.math.floor
 
-/**
- * Moves values between the bridge (ReadableMap, WritableMap), plain Kotlin
- * values (Map, List, String, Double, Boolean, null), and JSON text. `vars`
- * and `data` cross from JS as JSON text and are stored as it came; native
- * parses them back only to hand objects to JS.
- *
- * Numbers: RN gives every JS number to Kotlin as a Double. [numberText]
- * writes a Double with no fraction as an integer, so a header value 5 is
- * "5", as JSON.stringify writes it, not "5.0".
- */
 object JsonBridge {
   private val gson = Gson()
 
-  // 2^53. Above this a Double can not hold every integer, so it keeps the
-  // Double form.
   private const val MAX_SAFE_INTEGER = 9_007_199_254_740_992.0
 
   fun fromReadable(map: ReadableMap): Map<String, Any?> {
@@ -56,7 +44,6 @@ object JsonBridge {
       }
     }
 
-  /** The plain value at [key]. Null for an absent key. */
   fun valueOf(map: ReadableMap, key: String): Any? {
     if (!map.hasKey(key)) return null
     return when (map.getType(key)) {
@@ -69,21 +56,14 @@ object JsonBridge {
     }
   }
 
-  /** JSON text to plain values. Throws on malformed text. Numbers come back as Double. */
   fun parse(json: String): Any? = fromElement(JsonParser.parseString(json))
 
-  /**
-   * Whether [text] is one strict JSON value, as JSON.stringify writes it.
-   * Any top-level value counts, so "null" is valid. Lenient forms (single
-   * quotes, bare keys, trailing text) are not.
-   */
   fun isJson(text: String): Boolean = runCatching {
     val reader = JsonReader(StringReader(text)).apply { setStrictness(Strictness.STRICT) }
     gson.getAdapter(JsonElement::class.java).read(reader)
     reader.peek() == JsonToken.END_DOCUMENT
   }.getOrDefault(false)
 
-  /** A number as JSON would print it: an integer when it has no fraction. */
   fun numberText(d: Double): String = gson.toJson(number(d))
 
   private fun number(d: Double): JsonPrimitive =
@@ -106,11 +86,6 @@ object JsonBridge {
     }
   }
 
-  /**
-   * Plain values to the bridge. The factories default to the native ones. The
-   * JVM tests pass JavaOnlyMap and JavaOnlyArray, because the native ones need
-   * the React Native C++ library.
-   */
   fun toWritableMap(
     map: Map<String, Any?>,
     newMap: () -> WritableMap = Arguments::createMap,

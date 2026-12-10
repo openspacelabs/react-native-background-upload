@@ -1,25 +1,11 @@
 export type ChunkPlanOptions = {
-  /** The smallest chunk that the server accepts in a multi-part upload. */
   min?: number;
-  /** The target chunk size for the greedy walk. */
   max?: number;
 };
 
 const DEFAULT_MIN = 8 * 2 ** 20;
 const DEFAULT_MAX = 20 * 2 ** 20;
 
-/**
- * Splits `sizeBytes` into contiguous, end-exclusive ranges that cover
- * [0, size). The walk is greedy and deterministic: it emits `max`-sized
- * chunks. When the final remainder is smaller than `min`, the walk absorbs it
- * into the previous chunk. Thus the last chunk can hold up to `max + min - 1`
- * bytes. A file smaller than `min` is a single chunk, because the server's
- * minimum applies to the parts of a multi-part upload, not to the whole file.
- *
- * The function is pure and deterministic on purpose. The consumer calls it
- * one time, and derives the create request's part count and the `parts` array
- * from the same result. Thus the two can never disagree.
- */
 export const chunkPlan = (
   sizeBytes: number,
   opts: ChunkPlanOptions = {},

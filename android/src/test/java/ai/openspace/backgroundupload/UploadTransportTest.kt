@@ -29,7 +29,6 @@ class UploadHttpClientTest {
 class AwaitLandedTest {
   private val response = UploadResponse(201, "created", mapOf())
 
-  /** A fake call: the test delivers the result by hand and sees whether the call was cancelled. */
   private class FakeCall {
     var onResult: ((Result<UploadResponse>) -> Unit)? = null
     var cancels = 0
@@ -66,8 +65,6 @@ class AwaitLandedTest {
     val call = FakeCall()
     var got: UploadResponse? = null
     val job = launch(start = CoroutineStart.UNDISPATCHED) { got = call.await() }
-    // The response lands, and the stop arrives before the coroutine runs again.
-    // This is the window where a plain suspendCancellableCoroutine drops the value.
     call.onResult!!(Result.success(response))
     job.cancel()
     job.join()
@@ -104,8 +101,6 @@ class AwaitLandedTest {
 
   @Test
   fun `a failure that lands before a stop is thrown as it is`() = runBlocking {
-    // Unchanged behavior: kotlinx delivers an exception that landed first.
-    // The attempt then counts a transport failure, and its backoff stops the run.
     val call = FakeCall()
     var thrown: Throwable? = null
     val job = launch(start = CoroutineStart.UNDISPATCHED) {
@@ -122,9 +117,6 @@ class AwaitLandedTest {
 class TransferGateStopTest {
   @Test
   fun `the gate returns the block's value on a stopped job, in both lanes`() = runBlocking {
-    // EntryWorker sends inside transferGate.withPermit. A response that
-    // landed as the run stopped must come out of the gate: nothing in it may
-    // suspend after the block.
     for (high in listOf(false, true)) {
       val gate = TransferGate(total = 4, reserved = 1)
       var got: String? = null

@@ -1,10 +1,5 @@
 import Foundation
 
-/// Builds the live `attempt` event: one HTTP attempt before the library
-/// interprets it for retry. `outcome` is 'completed' for a 2xx or a matching
-/// accept rule. Any other response is 'error' with errorKind 'http'. A
-/// transport failure is 'error' with its kind. A cancel of any kind (pause,
-/// cancel, supersede, the system) is not an attempt: the caller emits none.
 enum AttemptEvent {
   struct Input {
     var id: String

@@ -2,8 +2,6 @@ import XCTest
 @testable import RNBGUCore
 
 final class EnqueueParserTests: XCTestCase {
-  /// The bridge form: vars and data as JSON text. A `data` key in
-  /// `descriptor` becomes `dataJson`.
   private func raw(_ descriptor: [String: Any], vars: Any = ["a": 1]) -> [String: Any] {
     var d = descriptor
     if let data = d.removeValue(forKey: "data") { d["dataJson"] = jsonText(data) }
@@ -57,9 +55,6 @@ final class EnqueueParserTests: XCTestCase {
     invalid(raw(["url": "https://a.test/x", "data": NSNull(), "file": "/tmp/a"]))
   }
 
-  /// The library never expires a request: expiresAt is ignored in any
-  /// form, and takes no part in the body fingerprint (the same-body
-  /// decision of a same-id call).
   func testExpiresAtIsIgnoredInAnyForm() throws {
     let base = try EnqueueParser.parse(raw(["url": "https://a.test/x", "data": ["a": 1]]))
     let values: [Any] = [0, -5, 1.0, "soon", NSNull(), 8_640_000_000_000_000.0, Double.greatestFiniteMagnitude, [1]]

@@ -1,22 +1,10 @@
 import Foundation
 
-/// The pure half of the first-launch v9 import: which legacy rows to create.
-///
-/// Each v9 journal entry becomes a read-only settled row with key "legacy"
-/// and id = the v9 upload id. Nothing is delivered: Diana reads the rows,
-/// marks those transfers terminal, and cancels them. A legacy row reports
-/// 0/0 bytes, as on Android. When the id also has a v9 chunked manifest, the
-/// blob stays in the directory until cancel(id) or a same-id enqueue.
-///
-/// A manifest with no journal entry makes no row. It stays dormant until a
-/// same-id enqueue adopts it (a legacy row would be cancelled by Diana, and
-/// the capture re-send needs the bytes).
 enum LegacyImport {
   static let key = "legacy"
   static let fingerprint = "legacy"
 
   static func plan(events: [JournaledEventV9], manifests: [String: ChunkedManifestV9]) -> [QueueEntry] {
-    // One row per id: the latest v9 outcome wins.
     var latest: [String: JournaledEventV9] = [:]
     for e in events where latest[e.id].map({ $0.timestamp <= e.timestamp }) ?? true {
       latest[e.id] = e

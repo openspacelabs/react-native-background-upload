@@ -21,13 +21,10 @@ import java.io.IOException
 import java.io.RandomAccessFile
 import java.util.concurrent.atomic.AtomicReference
 
-// Throttling interval of the raw progress callback. ProgressThrottle limits
-// the JS events above this.
-private const val PROGRESS_INTERVAL = 500 // milliseconds
+private const val PROGRESS_INTERVAL = 500
 
 private const val RANGE_COPY_BUFFER = 64 * 1024
 
-/** [truncated] when the body passed [BodyCap.SETTLED_MAX_BYTES] and the rest was not read. */
 data class UploadResponse(
   val code: Int,
   val body: String,
@@ -35,17 +32,14 @@ data class UploadResponse(
   val truncated: Boolean = false,
 )
 
-/** One request as the worker sends it. [body] is null only for GET and DELETE with no body. */
 data class TransferRequest(
   val url: String,
   val method: String,
   val headers: Map<String, String>,
   val body: RequestBody?,
-  /** Whether the request may use the slots kept for high priority. See [TransferGate]. */
   val highPriority: Boolean = false,
 )
 
-/** Sends one request and reports bytes written. The headers are sent as they are. */
 suspend fun okhttpSend(
   client: OkHttpClient,
   request: TransferRequest,
@@ -60,22 +54,10 @@ suspend fun okhttpSend(
   return awaitResponse(client, built)
 }
 
-// Every body has a null content type, so OkHttp does not invent a
-// Content-Type. The header on the request (the caller's, or the one staging
-// set) is sent unchanged.
-
-/** A whole staged file. */
 fun fileBody(file: File): RequestBody = file.asRequestBody(null as MediaType?)
 
-/** A zero-length body for a POST, PUT, or PATCH with no body. OkHttp requires one. */
 fun emptyBody(): RequestBody = ByteArray(0).toRequestBody(null)
 
-/**
- * The file bytes [start, end) as a request body: a chunked part. It streams
- * from disk with no temporary chunk file. A RandomAccessFile is opened fresh
- * on every writeTo, because OkHttp can replay a body (a connection-level
- * retry), and a one-shot stream would then send truncated data.
- */
 fun rangeRequestBody(file: File, start: Long, end: Long): RequestBody = object : RequestBody() {
   override fun contentType(): MediaType? = null
 
@@ -107,10 +89,7 @@ private suspend fun awaitResponse(client: OkHttpClient, request: Request): Uploa
 
         override fun onResponse(call: Call, response: Response) {
           val result = try {
-            response.use { res -> // close the response asap
-              // The body unchanged: an empty body stays empty. A substituted
-              // reason phrase would make accept `bodyIncludes` rules match text
-              // the server never sent. The cap applies while it streams in.
+            response.use { res ->
               val body = res.body?.let {
                 BodyCap.read(it.source(), BodyCap.SETTLED_MAX_BYTES, it.contentType()?.charset() ?: Charsets.UTF_8)
               }
@@ -133,29 +112,6 @@ private suspend fun awaitResponse(client: OkHttpClient, request: Request): Uploa
   )
 }
 
-/**
- * Waits for one callback result and keeps a result that landed before a stop.
- *
- * [register] starts the work and gets the callback for its result. [cancel]
- * stops the work. A stop (WorkManager stops the worker, pause() or cancel()
- * cancels its work) with no result cancels the work and throws.
- *
- * Why: a plain suspendCancellableCoroutine drops a value when the stop comes
- * after the resume and before the coroutine runs again. Its docs say it "will
- * not resume successfully, even if CancellableContinuation.resume was already
- * invoked". For an upload, that throws away a response OkHttp already read,
- * and the request is sent again (at once after a system stop, at resume()
- * after a pause). So the result is saved before the resume, and a stop
- * returns it when it is there. A response not yet read when the stop lands
- * is still lost: the stop cancels the call.
- *
- * A failure that landed first is thrown as it is (kotlinx delivers it).
- *
- * The caller's job is then cancelled, but plain code still runs. Each caller
- * must reach its save (ops.settle for a simple entry, markAccepted for a part)
- * with no suspension in between, because a suspension on a cancelled job
- * throws. EntryRunTest pins this for both callers.
- */
 internal suspend fun <T : Any> awaitLanded(
   register: (onResult: (Result<T>) -> Unit) -> Unit,
   cancel: () -> Unit,
@@ -163,8 +119,6 @@ internal suspend fun <T : Any> awaitLanded(
   val landed = AtomicReference<T?>(null)
   try {
     return suspendCancellableCoroutine { continuation ->
-      // Runs at a stop, also after a resume that waits for dispatch. A cancel
-      // after the response was read and closed does nothing.
       continuation.invokeOnCancellation { cancel() }
       register { result ->
         result.getOrNull()?.let { landed.set(it) }
@@ -188,7 +142,6 @@ private fun throttled(onProgress: (Long) -> Unit): (Long) -> Unit {
   }
 }
 
-// OkHttp has no built-in progress report, so the body counts bytes as it writes.
 private fun withProgressListener(
   body: RequestBody,
   onProgress: (Long) -> Unit

@@ -1,7 +1,5 @@
 package ai.openspace.backgroundupload
 
-// Builders and fakes shared by the JVM tests. No android.* here.
-
 internal const val FAR_FUTURE = 4_000_000_000_000L
 
 internal fun desc(
@@ -86,13 +84,11 @@ internal fun record(
   generation = generation,
 )
 
-/** Records every event in order, as "state:<id>:<state>" and "settled:<id>:<kind>". */
 internal class RecordingEvents : QueueEvents {
   val log = mutableListOf<String>()
   val rows = mutableListOf<RequestRow>()
   val records = mutableListOf<EventJournal.SettledRecord>()
 
-  /** The listener each settled event went to, in order. */
   val listeners = mutableListOf<Any>()
 
   override fun state(row: RequestRow) {
@@ -112,7 +108,6 @@ internal class FakeScheduler : WorkScheduler {
   val wakes = mutableListOf<Pair<String, Long>>()
   val cancelled = mutableListOf<String>()
   val cancelledWakes = mutableListOf<String>()
-  /** What libraryRuns() returns. */
   val runs = mutableListOf<PendingRun>()
 
   override fun schedule(entry: QueueEntry) {

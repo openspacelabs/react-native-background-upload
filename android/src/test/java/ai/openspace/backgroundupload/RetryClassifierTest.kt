@@ -25,7 +25,7 @@ class RetryClassifierTest {
     assertEquals(Verdict.Transient(), classify(429))
     assertEquals(Verdict.Transient(), classify(500))
     assertEquals(Verdict.Transient(), classify(599))
-    assertEquals(Verdict.Transient(), classify(404)) // default exempt
+    assertEquals(Verdict.Transient(), classify(404))
     assertEquals(Verdict.Terminal("http", "HTTP 400"), classify(400))
     assertEquals(Verdict.Terminal("http", "HTTP 409"), classify(409))
     assertEquals(Verdict.Terminal("http", "HTTP 304"), classify(304))
@@ -53,9 +53,7 @@ class RetryClassifierTest {
     val any400 = UploadOutcome.TransientRule(400)
     assertEquals(Verdict.Transient(notFound), classifyWith(404, "", listOf(notFound), exempt = emptyList()))
     assertEquals(Verdict.Transient(bodyStopped), classifyWith(400, """{"status":400,"error":"Bad Request"}""", listOf(bodyStopped)))
-    // A different body falls through: not exempt, so terminal.
     assertEquals(Verdict.Terminal("http", "HTTP 400"), classifyWith(400, """{"message":"doc.comment must not be blank"}""", listOf(bodyStopped)))
-    // The first matching rule wins, in list order.
     assertEquals(Verdict.Transient(any400), classifyWith(400, "x", listOf(bodyStopped, any400)))
     assertEquals(Verdict.Transient(any400), classifyWith(400, """{"error":"Bad Request"}""", listOf(any400, bodyStopped)))
   }
@@ -66,7 +64,6 @@ class RetryClassifierTest {
     assertEquals(Verdict.Transient(bodyStopped), classifyWith(400, body, listOf(bodyStopped), hits = emptyMap()))
     assertEquals(Verdict.Transient(bodyStopped), classifyWith(400, body, listOf(bodyStopped), hits = mapOf(bodyStoppedKey to 1)))
     assertEquals(Verdict.Terminal("http", "HTTP 400"), classifyWith(400, body, listOf(bodyStopped), hits = mapOf(bodyStoppedKey to 2)))
-    // No cap: never settles on count.
     val any400 = UploadOutcome.TransientRule(400)
     assertEquals(Verdict.Transient(any400), classifyWith(400, body, listOf(any400), hits = mapOf("400" to 1_000)))
   }
@@ -75,15 +72,12 @@ class RetryClassifierTest {
   fun `counts follow the rule identity, not its place in the list`() {
     val notFound = UploadOutcome.TransientRule(404, maxRetries = 48)
     val stopped = UploadOutcome.TransientRule(400, "X", maxRetries = 3)
-    // 40 hits under [{404, 48}]. An update puts a 400 rule in front.
     val hits = mapOf("404" to 40)
     val rules = listOf(stopped, notFound)
     assertEquals(Verdict.Transient(stopped), classifyWith(400, "X", rules, hits))
     assertEquals(Verdict.Transient(notFound), classifyWith(404, "", rules, hits))
-    // Reordered the other way: the same answers.
     assertEquals(Verdict.Transient(stopped), classifyWith(400, "X", rules.reversed(), hits))
     assertEquals(Verdict.Transient(notFound), classifyWith(404, "", rules.reversed(), hits))
-    // A list position from a pre-release build is not a key.
     assertEquals(Verdict.Transient(stopped), classifyWith(400, "X", rules, mapOf("0" to 40)))
   }
 
@@ -93,7 +87,6 @@ class RetryClassifierTest {
     assertEquals(Verdict.Terminal("http", "HTTP 404"), classifyWith(404, "", listOf(UploadOutcome.TransientRule(404, maxRetries = 2)), hits))
     assertEquals(Verdict.Transient(UploadOutcome.TransientRule(404, maxRetries = 5)), classifyWith(404, "", listOf(UploadOutcome.TransientRule(404, maxRetries = 5)), hits))
     assertEquals(Verdict.Terminal("http", "HTTP 404"), classifyWith(404, "", listOf(UploadOutcome.TransientRule(404, maxRetries = 1)), hits))
-    // A changed bodyIncludes is a new rule with its own count.
     val other = UploadOutcome.TransientRule(404, "gone", maxRetries = 2)
     assertEquals(Verdict.Transient(other), classifyWith(404, "gone", listOf(other), hits))
   }
@@ -103,7 +96,6 @@ class RetryClassifierTest {
     val capped = UploadOutcome.TransientRule(404, maxRetries = 1)
     assertEquals(Verdict.Transient(capped), classifyWith(404, "", listOf(capped), hits = emptyMap(), exempt = listOf(404)))
     assertEquals(Verdict.Terminal("http", "HTTP 404"), classifyWith(404, "", listOf(capped), hits = mapOf("404" to 1), exempt = listOf(404)))
-    // exempt alone is uncounted: no rule.
     assertEquals(Verdict.Transient(), classifyWith(404, "", emptyList(), hits = mapOf("404" to 9), exempt = listOf(404)))
   }
 
@@ -140,7 +132,7 @@ class RetryClassifierTest {
     assertEquals(4_000, RetryClassifier.backoffMs(policy, 3))
     assertEquals(7_200_000, RetryClassifier.backoffMs(policy, 14))
     assertEquals(7_200_000, RetryClassifier.backoffMs(policy, 10_000))
-    assertEquals(1_000, RetryClassifier.backoffMs(policy, 0)) // defensive
+    assertEquals(1_000, RetryClassifier.backoffMs(policy, 0))
   }
 
   @Test

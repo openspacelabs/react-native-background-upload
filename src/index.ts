@@ -53,12 +53,6 @@ export type UploadClientOptions = {
   native?: UploadNative;
 };
 
-/**
- * The scope as it crosses to native. Codegen has no optional arguments, so
- * the whole queue is `{}`. A misspelled field throws, because dropping it
- * would pause the whole queue. Throws inside the async caller, so the
- * promise rejects.
- */
 const toNativeScope = (
   method: 'pause' | 'resume',
   scope: PauseScope | undefined,
@@ -77,8 +71,6 @@ const toNativeScope = (
   if (!('keys' in scope)) {
     return {};
   }
-  // A present but undefined list is refused too: it is more often a
-  // computed list gone missing than a request for the whole queue.
   const { keys } = scope;
   if (
     !Array.isArray(keys) ||
@@ -101,14 +93,8 @@ export const createUploadClient = ({
     maxVarsBytes: MAX_VARS_BYTES,
   };
   const definitions = new Map<string, AnyDefinition>();
-  // One entry per subscription, not per function, so the same listener
-  // registered twice is removed one subscription at a time.
   const stateListeners = new Set<{ listener: (event: StateEvent) => void }>();
 
-  // Every warning the JS layer raises goes through here. The registry and
-  // delivery capture this function when the client is built, before
-  // configure(), so it reads the sink at each call: a sink set later is used
-  // from then on. Native warnings go to takeDiagnostics() instead.
   const warn = (message: string, detail?: unknown): void => {
     const sink = settings.onWarning;
     if (sink) {
@@ -126,8 +112,6 @@ export const createUploadClient = ({
     }
   };
 
-  // A listener that throws must not stop the others or fail the delivery
-  // that produced the row.
   const emitState = (event: StateEvent): void => {
     stateListeners.forEach(({ listener }) => {
       try {
@@ -142,15 +126,11 @@ export const createUploadClient = ({
     native,
     lookup: (key) => definitions.get(key),
     emitState,
-    // Native forgets a completed or cancelled row at its ack, with no event.
     onAcked: (event) => requests.acked(event),
     warn,
   });
-  // The keys of the last configure({ definitions }), and the unlisted keys
-  // already warned about.
   let listedKeys: Set<string> | undefined;
   const warnedKeys = new Set<string>();
-  // The lifetimeMs deprecation warns one time per client.
   let warnedLifetimeMs = false;
 
   const onDefine = (key: string): void => {
@@ -194,8 +174,6 @@ export const createUploadClient = ({
    * warns.
    */
   const configure = (options: ConfigureOptions): void => {
-    // Every check runs before any setting changes, so a rejected call leaves
-    // the previous configuration whole.
     if (options.retry !== undefined) {
       validateRetryPolicy(options.retry, 'configure');
     }
@@ -235,15 +213,12 @@ export const createUploadClient = ({
     settings.headers = options.headers;
     settings.retry = options.retry;
     settings.onWarning = options.onWarning;
-    // After the sink is set, so the warning goes to this call's onWarning.
     if (options.lifetimeMs !== undefined && !warnedLifetimeMs && isDev()) {
       warnedLifetimeMs = true;
       warn(
         'configure: lifetimeMs is deprecated and ignored: the library has no deadlines. To bound a request, call cancel(id). It leaves the types in the next major release.',
       );
     }
-    // lifetimeMs does not cross: native never needed it, because JS used to
-    // turn it into each entry's expiresAt.
     const forwarded: Record<string, unknown> = { ...options.android };
     if (options.retry !== undefined) {
       forwarded.retry = options.retry;
@@ -280,20 +255,9 @@ export const createUploadClient = ({
    * after an enqueue that rejected E_STORAGE.
    */
   const cancel = async (id: string): Promise<void> => {
-    // On a settled entry native also drops the unacknowledged outcomes, so
-    // the held ones must not reach a handler later. On a live entry native
-    // keeps an earlier generation's outcomes; dropping them here only defers
-    // them to the next launch, as before late definitions existed.
-    // Forget before the await, so a define() of the key that runs while
-    // native cancels does not run a handler for this id. When native cancel
-    // rejects, the dropped outcomes were never acknowledged, so native
-    // redelivers them at the next launch.
     delivery.forget(id);
     await native.cancel(id);
-    // Forget again: an outcome of the id can be held during the await.
     delivery.forget(id);
-    // Native forgets a settled entry with no event. Display only: the
-    // cancel has landed, so a throw here must not reject it.
     try {
       requests.cancelled(id);
     } catch (e) {
@@ -367,7 +331,6 @@ export const createUploadClient = ({
    */
   const addListener = ((
     event: 'state' | 'progress' | 'attempt',
-    // The public AddListener overloads carry the precise payload per event.
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     listener: (data: any) => void,
   ): EventSubscription => {
@@ -375,8 +338,6 @@ export const createUploadClient = ({
       case 'state': {
         const entry = { listener };
         stateListeners.add(entry);
-        // One subscription covers the native rows and the JS-synthesized
-        // unhandled-key rows, so remove() has to drop both.
         const subscription = native.onState(listener);
         const removeNative = subscription.remove.bind(subscription);
         subscription.remove = () => {
@@ -413,9 +374,6 @@ export const createUploadClient = ({
   const addRequestsListener = (
     listener: (rows: readonly RequestRow[]) => void,
   ): { remove: () => void } => {
-    // No call while it registers: the caller reads getCachedRequests() after
-    // this returns. After that, a call only when the rows it gets changed,
-    // not when only a hidden cancelled row did.
     let registering = true;
     let last: readonly RequestRow[] | undefined;
     const remove = requests.subscribe(() => {
@@ -450,9 +408,6 @@ export const createUploadClient = ({
       filter,
     );
 
-  // define() from the registry, plus the definition's own row hooks. The
-  // rows of a key are the rows its mutate() enqueued, so their vars are
-  // typed as the definition's vars.
   const define = (<V extends Vars, T>(
     definition: Definition<V, T>,
   ): Defined<V, T> => {

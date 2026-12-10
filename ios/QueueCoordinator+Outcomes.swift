@@ -1,35 +1,17 @@
 import Foundation
 
-// Terminal outcomes: settle, ack, forget, and the repair paths for a settled
-// row whose journal file is missing. Runs on the coordinator queue.
 extension QueueCoordinator {
-  /// First wait before a failed journal write is tried again. It doubles up
-  /// to `journalRetryMaxMs`.
   static let journalRetryMs = 5_000
   static let journalRetryMaxMs = 600_000
 
-  /// The one terminal path. Journals the outcome, cancels the entry's
-  /// remaining tasks, emits the trailing progress, saves the settled row,
-  /// emits `state`, then emits `settled` with deliveries 1 when a listener
-  /// exists. With no listener the outcome stays at deliveries 0 for the
-  /// drain.
-  ///
-  /// A failed journal write still settles and emits: the request already
-  /// ran, so a retry would send it twice. The event stays in memory, a timer
-  /// retries the write, and ack finds the row by its settledEventId.
   func settle(_ id: String, _ outcome: Outcome) {
     try? settle(id, outcome, requireJournal: false)
   }
 
-  /// `requireJournal` (a user cancel): a failed journal write throws its
-  /// error and changes nothing. No task stops, no row moves, nothing is
-  /// emitted, and nothing is kept in memory, so the caller can reject and JS
-  /// can call again. With `requireJournal` false it never throws.
   func settle(_ id: String, _ outcome: Outcome, requireJournal: Bool) throws {
     guard var e = index.entry(id) else { return }
     switch outcome {
     case .completed: e.bytesSent = e.totalBytes
-    // A simple entry keeps the live bytes of its last attempt.
     default: if e.isChunked { e.bytesSent = e.acceptedBytes }
     }
 
@@ -69,8 +51,6 @@ extension QueueCoordinator {
     e.nextAttemptAt = nil
     e.authParked = false
     commit(e)
-    // Checked after the append. A drain that ran before this line already
-    // set the flag; one that runs after reads the journal and counts it.
     let live = sink?.canDeliver() == true
     if journaled {
       if live {
@@ -88,11 +68,6 @@ extension QueueCoordinator {
     attemptStarts[id] = nil
   }
 
-  /// A settle whose journal write landed but whose entry.json save failed
-  /// leaves a live row on disk for an outcome that already happened. This
-  /// moves the row to that outcome, with no emit: the journal drain
-  /// delivers it. Returns the settled row, or nil when `event` is not the
-  /// outcome of this row's generation.
   @discardableResult
   func applyJournaled(_ event: JournaledEvent, to e: QueueEntry) -> QueueEntry? {
     guard e.isLive, !e.legacy, event.id == e.id, event.generation == e.generation else { return nil }
@@ -112,9 +87,6 @@ extension QueueCoordinator {
     return n
   }
 
-  /// Relaunch, before any task is matched: every live row whose own
-  /// generation already has an unacked outcome takes that outcome, so it is
-  /// never sent again.
   func repairLostSettles() {
     let byId = Dictionary(grouping: journal.unacknowledged(), by: \.id)
     for e in index.entries() where e.isLive && !e.legacy {
@@ -123,8 +95,6 @@ extension QueueCoordinator {
     }
   }
 
-  /// Deletes the row and the bytes. `dropEvents` also deletes the id's
-  /// unacked outcomes (cancel on a settled entry).
   func forget(_ id: String, dropEvents: Bool) {
     cancelTasks(id, purpose: .superseded)
     chunked.stop(id)
@@ -138,12 +108,6 @@ extension QueueCoordinator {
     attemptStarts[id] = nil
   }
 
-  /// cancel() on a settled or legacy entry: the row, its bytes and its
-  /// unacked outcomes, all or none. The directory is set aside first (one
-  /// rename), then the outcome files are deleted. When a delete fails, the
-  /// directory goes back and this throws; nothing in memory changed. Limit:
-  /// with two or more outcome files, a failure after the first delete leaves
-  /// the ones already deleted gone.
   func forgetWithEvents(_ id: String) throws {
     let aside = try store.setAside(id)
     do {
@@ -167,11 +131,6 @@ extension QueueCoordinator {
     if let aside { store.discard(aside) }
   }
 
-  /// Launch, before the index loads: a set-aside directory is a
-  /// `forgetWithEvents` that did not finish. It finishes it when the
-  /// outcome files can go, and puts the row back when they cannot. When the
-  /// id has a directory again, the forget already passed its journal step
-  /// (only the discard failed), so it only discards.
   func finishSetAsideForgets() {
     for (aside, id) in store.setAsideDirectories() {
       guard let id, !FileIO.exists(store.dir(id)) else {
@@ -187,16 +146,12 @@ extension QueueCoordinator {
     }
   }
 
-  /// One ack. The event comes from the journal, or from memory when its
-  /// write failed. When neither has it (pruned, or a crash after the file
-  /// went), the row that names the eventId still settles.
   func ackLocked(_ eventId: String) {
     let event = journal.load(eventId) ?? pendingJournal[eventId]
     pendingJournal[eventId] = nil
     journal.ack([eventId])
     var owner = event.flatMap { index.entry($0.id) }
       ?? index.entries().first { $0.settledEventId == eventId }
-    // An ack can run before the relaunch repair: settle a live row first.
     if let event, let e = owner, let settled = applyJournaled(event, to: e) { owner = settled }
     guard let e = owner, e.isSettled, !e.legacy, e.state != .error else { return }
     if let event {
@@ -207,8 +162,6 @@ extension QueueCoordinator {
     forget(e.id, dropEvents: false)
   }
 
-  /// Every unacked outcome, oldest first, the in-memory ones included. Each
-  /// return counts as a delivery.
   func unacknowledgedLocked() -> [JournaledEvent] {
     let stored = journal.markDelivered(journal.unacknowledged().map(\.eventId))
     for (eventId, var event) in pendingJournal {
@@ -218,7 +171,6 @@ extension QueueCoordinator {
     return (stored + pendingJournal.values).sorted { ($0.at, $0.eventId) < ($1.at, $1.eventId) }
   }
 
-  /// A re-emit (same-id rule 7). Counts a delivery.
   func redeliver(_ eventId: String) -> JournaledEvent? {
     if let event = journal.markDelivered([eventId]).first { return event }
     guard var event = pendingJournal[eventId] else { return nil }
@@ -227,16 +179,10 @@ extension QueueCoordinator {
     return event
   }
 
-  /// The settled outcome of `e`, from the journal or from memory.
   func settledEvent(_ e: QueueEntry) -> JournaledEvent? {
     e.settledEventId.flatMap { journal.load($0) ?? pendingJournal[$0] }
   }
 
-  /// Relaunch repair: a completed or cancelled row whose outcome file is
-  /// gone can never be acked. That happens after a crash between the ack's
-  /// delete and the forget, or when the journal write failed and the process
-  /// died. Forget the row and its bytes. An error row stays, as it does
-  /// after an ack, until cancel() or a same-id enqueue.
   func sweepOrphanedOutcomes() {
     for e in index.entries() where e.isSettled && !e.legacy && e.state != .error {
       guard let eventId = e.settledEventId, pendingJournal[eventId] == nil,
@@ -245,14 +191,10 @@ extension QueueCoordinator {
     }
   }
 
-  /// Every eventId a row still names. The journal never prunes these.
   func referencedEventIds() -> Set<String> {
     Set(index.entries().compactMap(\.settledEventId))
   }
 
-  /// Tries a failed journal write again, with doubling waits, while the
-  /// entry still names the event. An outcome the entry no longer names (an
-  /// ack, a cancel, a reopen) is dropped from memory.
   private func retryJournal(_ eventId: String, delayMs: Int) {
     schedule(delayMs) { [weak self] in
       guard let self, let event = self.pendingJournal[eventId] else { return }

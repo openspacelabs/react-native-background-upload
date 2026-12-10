@@ -1,12 +1,8 @@
 import Foundation
 
-/// The in-memory copy of every stored entry. getRequests() reads it
-/// synchronously from the JS thread, so it never touches the disk. The
-/// coordinator queue writes it after every store write. Guarded by a lock.
 final class RequestIndex {
   private struct Item {
     let entry: QueueEntry
-    /// varsJSON decoded once, at load or upsert.
     let vars: Any
   }
 
@@ -23,7 +19,6 @@ final class RequestIndex {
   func upsert(_ entry: QueueEntry) {
     lock.lock()
     defer { lock.unlock() }
-    // Decode again only when vars changed.
     if let old = items[entry.id], old.entry.varsJSON == entry.varsJSON {
       items[entry.id] = Item(entry: entry, vars: old.vars)
     } else {
@@ -31,8 +26,6 @@ final class RequestIndex {
     }
   }
 
-  /// Live progress while an entry runs: memory only, no save, no `state`
-  /// event. The next commit of the entry saves it.
   func setBytes(_ id: String, _ bytesSent: Int64) {
     lock.lock()
     defer { lock.unlock() }
@@ -54,21 +47,18 @@ final class RequestIndex {
     return items[id]?.entry
   }
 
-  /// One RequestRow, with the cached vars.
   func row(_ id: String) -> [String: Any]? {
     lock.lock()
     defer { lock.unlock() }
     return items[id].map { $0.entry.row(vars: $0.vars) }
   }
 
-  /// Every entry, oldest first.
   func entries() -> [QueueEntry] {
     lock.lock()
     defer { lock.unlock() }
     return items.values.map(\.entry).sorted(by: Self.order)
   }
 
-  /// The RequestRow dictionaries, oldest first, for a stable order.
   func rows() -> [[String: Any]] {
     lock.lock()
     defer { lock.unlock() }

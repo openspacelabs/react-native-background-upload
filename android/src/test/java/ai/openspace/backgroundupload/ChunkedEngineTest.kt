@@ -10,9 +10,6 @@ import java.util.concurrent.ConcurrentHashMap
 
 class ChunkedEngineTest {
 
-  // runBlocking is single-threaded, so the overlap is deterministic. Every
-  // executor suspends at yield(), so all launchable siblings start before
-  // any executor finishes.
   private class Tracker {
     var inFlight = 0
     var maxInFlight = 0
@@ -72,7 +69,6 @@ class ChunkedEngineTest {
 
   @Test
   fun `a park from one part stops the siblings with the park itself`() {
-    // The worker needs the ParkException back, not a CancellationException.
     val thrown = assertThrows(EntryRun.ParkException::class.java) {
       runBlocking {
         ChunkedEngine.run((0 until 6).toList()) { index ->

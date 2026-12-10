@@ -1,24 +1,16 @@
 import Foundation
 
-/// The staged body of one entry: a file inside the entry directory. A
-/// background URLSession uploads from a file only, so every kind gets one,
-/// a bodiless request included (0 bytes).
 struct StagedBody: Equatable {
   let kind: QueueEntry.BodyKind
   let relativePath: String
   let contentType: String?
   let forceContentType: Bool
   let totalBytes: Int64
-  /// true when the file already existed (an adopted blob). A failed enqueue
-  /// must not delete it.
   let adopted: Bool
 }
 
 enum StagingError: Error, Equatable {
-  /// A source file is gone. Rejects E_FILE_MISSING.
   case fileMissing(String)
-  /// The parts do not tile the file. Rejects E_INVALID; JS validates the
-  /// plan, so this is a size mismatch between the plan and the real file.
   case invalid(String)
   case io(String)
 }
@@ -27,12 +19,6 @@ enum BodyStaging {
   static let bodyPrefix = "body-"
   static let blobPrefix = "blob-"
 
-  /// Stages `body` into `dir` under a fresh name, tmp + fsync + rename. Every
-  /// check that can reject runs before the caller's file is touched.
-  ///
-  /// `fallbackBlob` is an existing blob in `dir` that a chunked body may keep
-  /// when its source file is gone: the bytes a crash left between the move
-  /// and the entry save, a v9 blob, or the current entry's blob on a replace.
   static func stage(_ body: ParsedEnqueue.Body, parts: [QueueEntry.Part], into dir: URL,
                     fallbackBlob: String?, fm: FileManager = .default) throws -> StagedBody {
     do {
@@ -91,7 +77,6 @@ enum BodyStaging {
         try FileIO.rename(tmp, onto: dest)
       } catch {
         try? fm.removeItem(at: tmp)
-        // The source vanished between the check and the copy.
         if !fm.fileExists(atPath: src.path) { throw StagingError.fileMissing(path) }
         throw ioError("cannot copy the file body", error)
       }
@@ -105,7 +90,6 @@ enum BodyStaging {
         try requireTiling(parts, size: size)
         let name = uniqueName(blobPrefix)
         do {
-          // An O(1) rename on the same volume. Across volumes FileManager copies.
           try fm.moveItem(at: src, to: dir.appendingPathComponent(name))
         } catch {
           throw ioError("cannot move the chunked file", error)
@@ -122,8 +106,6 @@ enum BodyStaging {
     }
   }
 
-  /// Writes a multipart/form-data body. String fields are written as they
-  /// are; file fields are streamed in 1 MB reads. Returns the byte count.
   static func writeMultipart(_ fields: [ParsedEnqueue.FormField], boundary: String, to url: URL,
                              fm: FileManager = .default) throws -> Int64 {
     try? fm.removeItem(at: url)
@@ -166,8 +148,6 @@ enum BodyStaging {
     return total
   }
 
-  /// Accepts a `file://` URL and a plain path. The JS layer forwards the
-  /// path as the caller wrote it.
   static func fileURL(_ pathOrURL: String) -> URL {
     if pathOrURL.hasPrefix("file://") {
       if let u = URL(string: pathOrURL), u.isFileURL { return u }
@@ -186,15 +166,12 @@ enum BodyStaging {
     }
   }
 
-  // Quotes and line breaks in a field name or file name would end the header.
-  // Percent-encode them, as browsers do.
   private static func quote(_ s: String) -> String {
     s.replacingOccurrences(of: "\"", with: "%22")
       .replacingOccurrences(of: "\r", with: "%0D")
       .replacingOccurrences(of: "\n", with: "%0A")
   }
 
-  /// `<step>: <description> (cause: <domain> <code>; POSIX <n>)`.
   private static func ioError(_ step: String, _ error: Error) -> StagingError {
     .io("\(step): \(error.localizedDescription)" + FileIO.cause(error, description: false))
   }

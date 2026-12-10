@@ -24,7 +24,7 @@ class LegacyImportTest {
     v9(v9Dir, "a", "up-1", "completed", 100)
     v9(v9Dir, "b", "up-2", "error", 200)
     v9(v9Dir, "c", "up-3", "cancelled", 300)
-    v9(v9Dir, "d", "up-2", "completed", 250) // newer for up-2
+    v9(v9Dir, "d", "up-2", "completed", 250)
     File(v9Dir, "bad.json").writeText("{not json")
     val store = QueueStore(tmp.newFolder(), RequestIndex())
 
@@ -42,7 +42,7 @@ class LegacyImportTest {
     assertEquals(0, row.attempts)
     assertEquals(250, row.updatedAt)
     assertNull(row.descriptor)
-    assertEquals(0, v9Dir.list()!!.size) // every v9 file is gone
+    assertEquals(0, v9Dir.list()!!.size)
   }
 
   @Test
@@ -70,7 +70,7 @@ class LegacyImportTest {
   fun `a failed save keeps the v9 file and reports incomplete`() {
     val v9Dir = tmp.newFolder()
     v9(v9Dir, "a", "up-1", "error", 100)
-    val broken = QueueStore(tmp.newFile(), RequestIndex()) // a file where the directory should be
+    val broken = QueueStore(tmp.newFile(), RequestIndex())
     assertEquals(false, LegacyImport.import(v9Dir, broken))
     assertTrue(File(v9Dir, "a.json").exists())
   }
@@ -84,7 +84,6 @@ class LegacyImportTest {
     assertTrue(LegacyImport.runOnce(marker, v9Dir, store))
     assertTrue(marker.exists())
     assertEquals(listOf("up-1"), store.all().map { it.id })
-    // A v9 file that shows up later is not imported: the marker says done.
     v9(v9Dir, "b", "up-2", "error", 200)
     store.remove("up-1")
     assertFalse(LegacyImport.runOnce(marker, v9Dir, store))
@@ -97,8 +96,8 @@ class LegacyImportTest {
     val v9Dir = tmp.newFolder()
     val marker = File(tmp.newFolder(), LegacyImport.MARKER)
     v9(v9Dir, "a", "up-1", "error", 100)
-    val broken = QueueStore(tmp.newFile(), RequestIndex()) // a file where the directory should be
-    assertTrue(LegacyImport.runOnce(marker, v9Dir, broken)) // it ran, so v9 work is cancelled
+    val broken = QueueStore(tmp.newFile(), RequestIndex())
+    assertTrue(LegacyImport.runOnce(marker, v9Dir, broken))
     assertFalse(marker.exists())
     val store = QueueStore(tmp.newFolder(), RequestIndex())
     assertTrue(LegacyImport.runOnce(marker, v9Dir, store))

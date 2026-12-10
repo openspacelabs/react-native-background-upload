@@ -1,7 +1,5 @@
 import Foundation
 
-/// What enqueue() received, validated. A throw here rejects E_INVALID: input
-/// native cannot send.
 struct ParsedEnqueue {
   enum Body {
     case none
@@ -29,9 +27,7 @@ struct ParsedEnqueue {
   let parts: [QueueEntry.Part]
   let accept: [UploadOutcome.AcceptRule]
   let retry: RetryOverride?
-  /// nil when the descriptor has none: the entry follows the queue setting.
   let wifiOnly: Bool?
-  /// Body identity for the same-id rules.
   let fingerprint: String
 }
 
@@ -43,12 +39,6 @@ struct ParseError: LocalizedError {
 enum EnqueueParser {
   static let methods: Set<String> = ["POST", "PUT", "PATCH", "DELETE", "GET"]
 
-  /// Parses the bridged `{ id, key, varsJson, descriptor }`. `varsJson` and
-  /// `descriptor.dataJson` are JSON text, because React Native on iOS drops
-  /// object keys whose value is null. dataJson "null" is the JSON body null.
-  /// NSNull counts as absent for the other optional fields. A descriptor
-  /// may still carry `expiresAt`. It is ignored, in any form: the library
-  /// never expires a request.
   static func parse(_ raw: [String: Any]) throws -> ParsedEnqueue {
     guard let id = raw["id"] as? String, !id.isEmpty else { throw ParseError(message: "missing 'id'") }
     guard let key = raw["key"] as? String, !key.isEmpty else { throw ParseError(message: "missing 'key'") }
@@ -58,7 +48,6 @@ enum EnqueueParser {
     guard let varsJSON = raw["varsJson"] as? String, JSONText.parse(varsJSON) != nil else {
       throw ParseError(message: "'varsJson' must be JSON text")
     }
-    // An object `data` would have lost its null-valued keys on the way here.
     guard d["data"] == nil else { throw ParseError(message: "'data' must cross as 'dataJson'") }
     let method = ((present(d["method"]) as? String) ?? "POST").uppercased()
     guard methods.contains(method) else { throw ParseError(message: "unknown method '\(method)'") }
@@ -101,11 +90,6 @@ enum EnqueueParser {
       fingerprint: fingerprint(body, parts: parts, url: url, method: method))
   }
 
-  /// Strings and numbers become headers. Anything else is skipped, never
-  /// interpolated onto the wire ("<null>" in an Authorization header).
-  /// Throws on a name that is not an HTTP token, or a value with CR, LF or
-  /// NUL: URLRequest drops those without a word. The message names the
-  /// header, never its value.
   static func headers(_ raw: Any?, field: String = "headers") throws -> [String: String] {
     guard let headers = raw as? [String: Any] else { return [:] }
     var result: [String: String] = [:]
@@ -127,11 +111,9 @@ enum EnqueueParser {
     return result
   }
 
-  // RFC 9110 token: the characters a header name may use.
   private static let tokenChars = CharacterSet(charactersIn: "!#$%&'*+-.^_`|~")
     .union(CharacterSet(charactersIn: "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"))
 
-  // By scalar: "\r\n" is one Character, so a Character compare misses it.
   private static func hasLineBreakOrNUL(_ s: String) -> Bool {
     s.unicodeScalars.contains { $0 == "\r" || $0 == "\n" || $0 == "\0" }
   }
@@ -140,12 +122,6 @@ enum EnqueueParser {
     !name.isEmpty && name.unicodeScalars.allSatisfy { tokenChars.contains($0) }
   }
 
-  /// Body identity, and the url and method: a different url or method is a
-  /// different body. data: canonical JSON, so key order does not matter.
-  /// form: the fields as sent; paths compare as strings, because the caller
-  /// may have deleted the source after the first mutate() resolved. file: the
-  /// path as sent. parts: url and range of each part; the `file` path is not
-  /// part of it, because the moved blob is the body.
   static func fingerprint(_ body: ParsedEnqueue.Body, parts: [QueueEntry.Part], url: String?,
                           method: String) -> String {
     bodyFingerprint(body, parts: parts) + "|" + JSONText.sha256(method + " " + (url ?? ""))
@@ -156,7 +132,6 @@ enum EnqueueParser {
     case .none:
       return "none"
     case .data(let json):
-      // Canonical text, so key order does not matter.
       let canonical = JSONText.parse(json).flatMap { JSONText.encode($0) } ?? json
       return "data:" + JSONText.sha256(canonical)
     case .form(let fields):
@@ -176,8 +151,6 @@ enum EnqueueParser {
     value is NSNull ? nil : value
   }
 
-  /// http or https with a host. The message leaves the URL out: its query
-  /// may hold a token.
   private static func requireURL(_ s: String, _ field: String) throws {
     guard let u = URL(string: s), let scheme = u.scheme?.lowercased(),
           scheme == "http" || scheme == "https", let host = u.host, !host.isEmpty else {
@@ -193,7 +166,6 @@ enum EnqueueParser {
       guard let name = f["name"] as? String, let contentType = f["contentType"] as? String else {
         throw ParseError(message: "'form[\(i)]' needs name and contentType")
       }
-      // The content type goes into the multipart part header as it is.
       guard !hasLineBreakOrNUL(contentType) else {
         throw ParseError(message: "'form[\(i)].contentType' has a line break")
       }

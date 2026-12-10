@@ -136,7 +136,6 @@ class QueueSettingsTest {
       Diag.log = null
       assertEquals("only the first failure", 1, records.size)
     }
-    // After a write lands, the next failure is persisted again.
     store.saveIfBehind()
     Diag.log = DiagnosticLog(File(tmp.newFolder(), "diagnostics.json"))
     dir.setWritable(false)
@@ -161,7 +160,7 @@ class QueueSettingsTest {
     } finally {
       dir.setWritable(true)
     }
-    store.update { it.copy(wifiOnly = true) } // the same value
+    store.update { it.copy(wifiOnly = true) }
     assertTrue(QueueSettingsStore(file).load().wifiOnly)
     assertFalse(store.isBehind)
   }
@@ -179,7 +178,7 @@ class QueueSettingsTest {
     dir.setWritable(false)
     try {
       store.update { it.copy(paused = false) }
-      store.saveIfBehind() // fails again and keeps the value
+      store.saveIfBehind()
     } finally {
       dir.setWritable(true)
     }

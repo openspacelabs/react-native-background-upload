@@ -41,7 +41,6 @@ final class RetryClassifierTests: XCTestCase {
   func testCountsFollowTheRuleIdentityNotItsPlaceInTheList() {
     let notFound = UploadOutcome.TransientRule(status: 404, maxRetries: 48)
     let stopped = UploadOutcome.TransientRule(status: 400, bodyIncludes: "X", maxRetries: 3)
-    // 40 hits under [{404, 48}]. An update puts a 400 rule in front.
     let hits = ["404": 40]
     XCTAssertEqual(classify(400, body: "X", transient: [stopped, notFound], hits: hits), .transient(rule: stopped))
     XCTAssertEqual(classify(404, transient: [stopped, notFound], hits: hits), .transient(rule: notFound))
@@ -83,7 +82,6 @@ final class RetryClassifierTests: XCTestCase {
     let identities: [Case]
   }
 
-  /// The repo-root vector the Android tests read too.
   func testTransientRuleIdentityMatchesTheSharedVector() throws {
     let url = URL(fileURLWithPath: #filePath)
       .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
@@ -91,7 +89,6 @@ final class RetryClassifierTests: XCTestCase {
     let vector = try JSONDecoder().decode(IdentityVector.self, from: Data(contentsOf: url))
     XCTAssertGreaterThanOrEqual(vector.identities.count, 8)
     for c in vector.identities { XCTAssertEqual(c.rule.identity, c.identity) }
-    // Two rules share an identity only when status and bodyIncludes are equal.
     let groups = Dictionary(grouping: vector.identities, by: \.identity)
     for (identity, cases) in groups {
       XCTAssertEqual(Set(cases.map { "\($0.rule.status) \($0.rule.bodyIncludes ?? "<nil>")" }).count, 1, identity)

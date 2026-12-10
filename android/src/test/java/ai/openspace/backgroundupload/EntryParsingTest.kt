@@ -23,7 +23,7 @@ class EntryParsingTest {
     val p = EntryParsing.parse(entryMap(base("dataJson", text), varsJson = """{"b":2,"a":null}"""))
     assertEquals("e1", p.id)
     assertEquals("note", p.key)
-    assertEquals("""{"b":2,"a":null}""", p.varsJson) // key order and null values survive
+    assertEquals("""{"b":2,"a":null}""", p.varsJson)
     assertEquals("POST", p.descriptor.method)
     assertEquals(text, p.descriptor.dataJson)
     assertEquals(StagedBody.JSON, p.descriptor.bodyKind)
@@ -52,13 +52,13 @@ class EntryParsingTest {
   fun `a missing or malformed varsJson or dataJson is rejected`() {
     val cases = listOf(
       entryMap(base(), varsJson = null),
-      entryMap(base(), varsJson = JavaOnlyMap.of("n", 1.0)), // the old object form
-      entryMap(base(), varsJson = "{n:1}"), // lenient JSON
+      entryMap(base(), varsJson = JavaOnlyMap.of("n", 1.0)),
+      entryMap(base(), varsJson = "{n:1}"),
       entryMap(base(), varsJson = """{"n":1} trailing"""),
       entryMap(base("dataJson", "")),
       entryMap(base("dataJson", "{'a':1}")),
       entryMap(base("dataJson", JavaOnlyMap.of("a", 1.0))),
-      entryMap(base("data", JavaOnlyMap.of("a", 1.0))), // the old data form would send no body
+      entryMap(base("data", JavaOnlyMap.of("a", 1.0))),
     )
     cases.forEach { m ->
       assertThrows("$m", EntryParsing.InvalidEntryException::class.java) { EntryParsing.parse(m) }
@@ -152,16 +152,13 @@ class EntryParsingTest {
   @Test
   fun `a pause scope with no keys is the whole queue, and keys must be non-empty strings`() {
     assertNull(EntryParsing.scopeKeys(JavaOnlyMap()))
-    // Codegen passes null when a stale bundle calls pause() with no argument.
     assertNull(EntryParsing.scopeKeys(null))
     assertEquals(listOf("capture", "video"), EntryParsing.scopeKeys(JavaOnlyMap.of("keys", JavaOnlyArray.of("capture", "video"))))
     assertEquals(emptyList<String>(), EntryParsing.scopeKeys(JavaOnlyMap.of("keys", JavaOnlyArray())))
-    // A keys field that native drops would widen the scope to the whole queue.
     listOf(
       JavaOnlyMap.of("keys", null),
       JavaOnlyMap.of("keys", "capture"),
       JavaOnlyMap.of("keys", JavaOnlyArray.of("capture", 1.0)),
-      // JS and the README refuse empty keys; native agrees.
       JavaOnlyMap.of("keys", JavaOnlyArray.of("capture", "")),
     ).forEach { m ->
       assertThrows("$m", EntryParsing.InvalidEntryException::class.java) { EntryParsing.scopeKeys(m) }
@@ -172,7 +169,7 @@ class EntryParsingTest {
   fun `a descriptor parses with expiresAt missing, in the past, or of any type`() {
     listOf(
       JavaOnlyMap.of("url", "https://example.com/items"),
-      base(), // 9 s after 1970: long past
+      base(),
       JavaOnlyMap.of("url", "https://example.com/items", "expiresAt", 0.0),
       JavaOnlyMap.of("url", "https://example.com/items", "expiresAt", -1.0),
       JavaOnlyMap.of("url", "https://example.com/items", "expiresAt", "soon"),
@@ -185,15 +182,15 @@ class EntryParsingTest {
   @Test
   fun `what native can not run is rejected`() {
     val cases = listOf(
-      JavaOnlyMap.of("expiresAt", 1.0), // no url and no parts
-      base("dataJson", "1", "file", "/a"), // two body kinds
-      base("method", "GET", "dataJson", "1"), // GET with a body
-      base("method", "GET", "dataJson", "null"), // GET with the JSON body null
+      JavaOnlyMap.of("expiresAt", 1.0),
+      base("dataJson", "1", "file", "/a"),
+      base("method", "GET", "dataJson", "1"),
+      base("method", "GET", "dataJson", "null"),
       base("method", "GET", "file", "/a"),
       base("method", "TRACE"),
       JavaOnlyMap.of("url", "not a url", "expiresAt", 1.0),
       base("headers", JavaOnlyMap.of("Bad\nName", "v")),
-      base("parts", JavaOnlyArray.of(JavaOnlyMap.of("url", "https://s3/1", "range", JavaOnlyMap.of("start", 0.0, "end", 1.0)))), // parts without file
+      base("parts", JavaOnlyArray.of(JavaOnlyMap.of("url", "https://s3/1", "range", JavaOnlyMap.of("start", 0.0, "end", 1.0)))),
     )
     cases.forEach { d ->
       assertThrows("$d", EntryParsing.InvalidEntryException::class.java) { EntryParsing.parse(entryMap(d)) }

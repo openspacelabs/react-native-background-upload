@@ -37,9 +37,6 @@ class UploadOutcomeTest {
     assertFalse(UploadOutcome.isAccepted(500, "", listOf(AcceptRule(409))))
   }
 
-  // The backend's 409 carries several meanings, and only the message shows the
-  // difference. bodyIncludes is what separates the success meanings from the
-  // bug meanings.
   @Test
   fun `bodyIncludes narrows a rule to matching bodies`() {
     val rules = listOf(AcceptRule(409, bodyIncludes = "already completed"))
@@ -59,10 +56,6 @@ class UploadOutcomeTest {
     assertFalse(UploadOutcome.isAccepted(410, "already completed", rules))
   }
 
-  /**
-   * The repo-root vector iOS reads too. Gradle runs these tests from the
-   * module's android/ directory; walk up to find it.
-   */
   private fun identityVector(): File {
     var dir: File? = File(System.getProperty("user.dir")!!).absoluteFile
     while (dir != null) {
@@ -82,7 +75,6 @@ class UploadOutcomeTest {
     val vector = Gson().fromJson(identityVector().readText(Charsets.UTF_8), Vector::class.java)
     assertTrue(vector.identities.size >= 8)
     for (case in vector.identities) assertEquals(case.identity, case.rule.identity)
-    // Two rules share an identity only when status and bodyIncludes are equal.
     val byIdentity = vector.identities.groupBy({ it.identity }, { it.rule.status to it.rule.bodyIncludes })
     for ((identity, rules) in byIdentity) assertEquals(identity, 1, rules.toSet().size)
   }

@@ -10,28 +10,12 @@ import type {
   Vars,
 } from './types';
 
-/**
- * The `expiresAt` that every enqueue sends. The library sets no deadline,
- * and native ignores the field. The value is the largest valid `Date`.
- */
 export const NO_DEADLINE_EXPIRES_AT = 8_640_000_000_000_000;
 
-/** The deprecation warning for a descriptor that sets `expiresAt`. */
 const expiresAtWarning = (key: string): string =>
   `mutate: the descriptor of "${key}" sets expiresAt. expiresAt is deprecated and ignored: the library has no deadlines. To bound a request, call cancel(id). It leaves the types in the next major release.`;
 
-/**
- * How long mutate() waits for native enqueue() before it warns. mutate()
- * keeps waiting after the warning and settles only with native's answer.
- * Enqueue includes the time to stage a copy of a `file` body and of form
- * `path` parts, and it waits behind earlier enqueues, so a large file takes
- * longer.
- */
 export const DEFAULT_ENQUEUE_TIMEOUT_MS = 10_000;
-/**
- * Default `configure().maxVarsBytes`. `vars` are persisted natively next to
- * every entry. Only they are capped.
- */
 export const MAX_VARS_BYTES = 1_048_576;
 
 const METHODS: readonly Method[] = ['POST', 'PUT', 'PATCH', 'DELETE', 'GET'];
@@ -58,7 +42,6 @@ const RETRY_KEYS = ['backoff', 'terminalHttp', 'transient'];
 const BACKOFF_KEYS = ['baseMs', 'maxMs', 'jitter'];
 const TERMINAL_HTTP_KEYS = ['exempt'];
 const TRANSIENT_RULE_KEYS = ['status', 'bodyIncludes', 'maxRetries'];
-// Statuses the standard table decides before any rule runs.
 const STANDARD_TABLE_STATUS: Record<number, string> = {
   401: 'parks as awaiting-auth',
   403: 'parks as awaiting-auth',
@@ -68,7 +51,6 @@ const STANDARD_TABLE_STATUS: Record<number, string> = {
 const ACCEPT_RULE_KEYS = ['status', 'bodyIncludes'];
 const ANDROID_KEYS = ['noNotification'];
 
-/** The JS-side settings that `configure()` stores. */
 export type Settings = {
   enqueueTimeoutMs: number;
   maxVarsBytes: number;
@@ -77,10 +59,6 @@ export type Settings = {
   onWarning?: (message: string, detail?: unknown) => void;
 };
 
-/**
- * Calls `onSlow` one time when `promise` has not settled after `ms`. Does not
- * change how `promise` settles.
- */
 export const warnIfSlow = (
   promise: Promise<unknown>,
   ms: number,
@@ -91,21 +69,10 @@ export const warnIfSlow = (
   promise.then(clear, clear);
 };
 
-/**
- * The descriptor as it crosses to native. `dataJson` is `JSON.stringify(data)`
- * and replaces `data`. It is absent for a bodiless request. `wifiOnly` crosses
- * only when the definition set it; absent means "follow setWifiOnly()".
- * `expiresAt` is always `NO_DEADLINE_EXPIRES_AT`, whatever the definition set.
- */
 export type NativeDescriptor = Omit<RequestDescriptor, 'data'> & {
   dataJson?: string;
 };
 
-/**
- * What crosses to native `enqueue()`. `vars` and `data` cross as JSON
- * strings, because React Native on iOS drops object keys whose value is
- * null. Native parses them.
- */
 export type EnqueueEntry = {
   id: string;
   key: string;
@@ -113,8 +80,6 @@ export type EnqueueEntry = {
   descriptor: NativeDescriptor;
 };
 
-// The registry stores definitions of every shape under one map. The generic
-// parameters are enforced at define() and re-applied by the delivery layer.
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export type AnyDefinition = Definition<any, any>;
 
@@ -122,17 +87,11 @@ type RegistryDeps = {
   native: Pick<Spec, 'enqueue'>;
   definitions: Map<string, AnyDefinition>;
   getSettings: () => Settings;
-  /** Called with every enqueue promise, so delivery can wait for it. */
   trackMutate: (id: string, pending: Promise<unknown>) => void;
-  /** Called after `define()` has registered `key`. */
   onDefine?: (key: string) => void;
   warn?: (message: string) => void;
 };
 
-/**
- * What the registry's define() builds: the key and mutate(). The client adds
- * the row hooks to make a full `Defined`.
- */
 export type RegistryDefined<V extends Vars, T> = Pick<
   Defined<V, T>,
   'key' | 'mutate'
@@ -147,7 +106,6 @@ export type Registry = {
 declare const __DEV__: boolean | undefined;
 declare const process: { env?: { NODE_ENV?: string } } | undefined;
 
-/** React Native sets `__DEV__`. Other hosts (Jest) fall back to NODE_ENV. */
 export const isDev = (): boolean => {
   if (typeof __DEV__ === 'boolean') {
     return __DEV__;
@@ -160,11 +118,6 @@ export const isDev = (): boolean => {
 const isPlainObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
-/**
- * `JSON.stringify` as native will run it. A throw (a cycle, a BigInt, a
- * `toJSON` that throws) becomes a `mutate:` error. The result is `undefined`
- * for a function, a symbol, or a `toJSON` that returns nothing.
- */
 const stringifyForNative = (
   value: unknown,
   where: string,
@@ -177,11 +130,6 @@ const stringifyForNative = (
   }
 };
 
-/**
- * TypeScript accepts any object as vars, so the runtime checks what native
- * will persist. Methods on a class instance are dropped, as JSON.stringify
- * drops them; a Date or a `toJSON` that yields a primitive is rejected.
- */
 const serializeVars = (vars: unknown): string => {
   if (typeof vars !== 'object') {
     throw new Error(
@@ -202,7 +150,6 @@ const serializeVars = (vars: unknown): string => {
   return serialized;
 };
 
-/** The JSON that native sends as the body. `null` is the JSON body `null`. */
 const serializeData = (data: unknown): string => {
   const serialized = stringifyForNative(data, 'data');
   if (serialized === undefined) {
@@ -213,7 +160,6 @@ const serializeData = (data: unknown): string => {
   return serialized;
 };
 
-/** UTF-8 length of a string that JSON.stringify produced. */
 export const utf8ByteLength = (s: string): number => {
   let bytes = 0;
   for (let i = 0; i < s.length; i++) {
@@ -223,7 +169,6 @@ export const utf8ByteLength = (s: string): number => {
     } else if (code < 0x800) {
       bytes += 2;
     } else if (code >= 0xd800 && code <= 0xdbff) {
-      // A surrogate pair encodes one 4-byte code point.
       bytes += 4;
       i++;
     } else {
@@ -233,7 +178,6 @@ export const utf8ByteLength = (s: string): number => {
   return bytes;
 };
 
-/** RFC 4122 version 4, from Math.random. Ids only need to be unique per app. */
 export const uuidV4 = (): string =>
   'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
     const r = Math.floor(Math.random() * 16);
@@ -258,9 +202,6 @@ const editDistance = (a: string, b: string): number => {
   return prev[b.length] ?? 0;
 };
 
-// TypeScript does not check an inferred arrow return for excess properties,
-// so `header:` in place of `headers:` compiles. Rejecting unknown keys here
-// turns that silent drop into a mutate() rejection.
 const rejectUnknownKeys = (
   value: Record<string, unknown>,
   known: readonly string[],
@@ -282,9 +223,6 @@ const rejectUnknownKeys = (
   });
 };
 
-// The parts must tile the file from byte 0. They must be sorted in ascending
-// order, with no gaps and no overlaps. Each plan from chunkPlan obeys this by
-// construction.
 const validateParts = (parts: unknown): void => {
   if (!Array.isArray(parts) || parts.length === 0) {
     throw new Error('mutate: parts must be a non-empty array');
@@ -395,9 +333,6 @@ const validateRetry = (retry: unknown): void => {
   }
 };
 
-// A rule names one 4xx status. The status is checked here so a rule that
-// could never fire (a 2xx, a 5xx, or a status the standard table decides
-// first) fails at the call, not in silence.
 const validateTransient = (transient: unknown): void => {
   if (!Array.isArray(transient)) {
     throw new Error('mutate: retry.transient must be an array');
@@ -434,10 +369,6 @@ const validateTransient = (transient: unknown): void => {
   });
 };
 
-/**
- * The retry shape check, for `mutate()` descriptors and `configure()`
- * defaults alike. Messages name the caller.
- */
 export const validateRetryPolicy = (
   retry: unknown,
   where: 'mutate' | 'configure',
@@ -474,10 +405,6 @@ const validateAndroid = (android: unknown): void => {
   }
 };
 
-/**
- * The descriptor's headers over the provider's. Names match without regard
- * to case, and the descriptor's spelling is the one kept.
- */
 const mergeHeaders = (
   provided: Record<string, string>,
   own: Record<string, string> = {},
@@ -494,12 +421,6 @@ const mergeHeaders = (
   return { ...merged, ...own };
 };
 
-/**
- * Rejects a malformed descriptor before it crosses the bridge. Then native
- * never persists an entry that cannot run. Nested objects are checked for
- * unknown keys too, so a misspelled field cannot be dropped in silence.
- * Returns the descriptor in its bridge form, with `data` as `dataJson`.
- */
 export const validateDescriptor = (descriptor: unknown): NativeDescriptor => {
   if (!isPlainObject(descriptor)) {
     throw new Error('mutate: request() must return a descriptor object');
@@ -509,8 +430,6 @@ export const validateDescriptor = (descriptor: unknown): NativeDescriptor => {
   const kinds = (['data', 'form', 'file'] as const).filter(
     (kind) => d[kind] !== undefined,
   );
-  // No body is valid: a GET, a DELETE, or a POST that carries its meaning in
-  // the URL.
   if (kinds.length > 1) {
     throw new Error(
       `mutate: the descriptor must set at most one of data, form, file; got ${kinds.join(
@@ -535,7 +454,6 @@ export const validateDescriptor = (descriptor: unknown): NativeDescriptor => {
       )}`,
     );
   }
-  // A DELETE may carry a body, because some APIs take one.
   if (d.method === 'GET' && kinds.length > 0) {
     throw new Error(
       `mutate: a GET request cannot have a body; got ${kinds.join(', ')}`,
@@ -572,20 +490,10 @@ export const validateDescriptor = (descriptor: unknown): NativeDescriptor => {
   ) {
     throw new Error("mutate: priority must be 'high' or 'normal' when present");
   }
-  // expiresAt is not checked: it is deprecated and ignored, and an ignored
-  // value must never be the reason a request is refused. It stays in
-  // DESCRIPTOR_KEYS, so a descriptor that sets it is accepted.
   const { data, ...rest } = d;
   return data === undefined ? rest : { ...rest, dataJson: serializeData(data) };
 };
 
-/**
- * Holds the definitions of one client and builds `define()`. Every `mutate()`
- * validates `vars` and the descriptor, merges the configured headers under the
- * descriptor's (names matched without regard to case), sets `expiresAt` to
- * `NO_DEADLINE_EXPIRES_AT`, hands the entry to native, and resolves with the
- * entry's own id.
- */
 export const createRegistry = ({
   native,
   definitions,
@@ -594,11 +502,7 @@ export const createRegistry = ({
   onDefine,
   warn = console.warn,
 }: RegistryDeps): Registry => {
-  // The expiresAt deprecation warns one time per client.
   let warnedExpiresAt = false;
-  // The overloads on Define keep the with-parser and without-parser shapes
-  // apart for callers. The client applies them; one implementation serves
-  // both.
   const define = <V extends Vars, T>(
     definition: Definition<V, T>,
   ): RegistryDefined<V, T> => {
@@ -609,8 +513,6 @@ export const createRegistry = ({
     if (typeof definition.request !== 'function') {
       throw new Error(`define: "${key}" needs a request function`);
     }
-    // Hot reload re-evaluates modules, so a duplicate key replaces instead of
-    // throwing. The warning catches two modules that share a key by mistake.
     if (definitions.has(key) && isDev()) {
       warn(
         `define: "${key}" is already defined. The new definition replaces it.`,
@@ -623,7 +525,6 @@ export const createRegistry = ({
       input: V | undefined,
       options?: { id?: string },
     ): Promise<{ id: string }> => {
-      // A no-vars definition calls mutate() with nothing; native stores null.
       const vars = (input === undefined ? null : input) as V;
       const settings = getSettings();
       const varsJson = serializeVars(vars);
@@ -636,8 +537,6 @@ export const createRegistry = ({
       if (options?.id !== undefined && !options.id) {
         throw new Error('mutate: id must be a non-empty string when given');
       }
-      // The current definition under this key, so a replaced definition's
-      // request() is the one that runs.
       const current = (definitions.get(key) ?? definition) as Definition<V, T>;
       const descriptor = validateDescriptor(current.request(vars));
       const provided = settings.headers?.() ?? {};
@@ -658,12 +557,6 @@ export const createRegistry = ({
           expiresAt: NO_DEADLINE_EXPIRES_AT,
         },
       };
-      // mutate() settles only with native's answer. A late answer is not a
-      // failure: native may store the entry after any wait, and a rejection
-      // here would report a failure for a request that then uploads. So a
-      // slow answer gets one warning, and mutate() keeps waiting. Delivery
-      // for this id waits on the same promise, so no handler runs before the
-      // caller has the id.
       const pending = native.enqueue(entry);
       warnIfSlow(pending, settings.enqueueTimeoutMs, () =>
         warn(
@@ -671,8 +564,6 @@ export const createRegistry = ({
         ),
       );
       trackMutate(entry.id, pending);
-      // The JS id is the one the caller may have chosen and the one the
-      // entry carries. Native's return value is not trusted for it.
       await pending;
       return { id: entry.id };
     };

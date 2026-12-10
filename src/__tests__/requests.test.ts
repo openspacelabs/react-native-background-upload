@@ -1,6 +1,3 @@
-// The row cache behind useRequests(), tested through the client with the
-// fake native. React is not rendered here (the root has no renderer); the
-// example app's Jest renders the hooks with react-test-renderer.
 jest.mock('react-native', () => {
   const { createFakeNative: create } = jest.requireActual('../testing');
   const fake = create();
@@ -51,7 +48,6 @@ const setup = (native: FakeNative = createFakeNative()) => {
   return { native, client, ping, warnings, getRequests };
 };
 
-/** Subscribes the way a mounted hook does, and counts the notifications. */
 const listen = (client: ReturnType<typeof setup>['client']) => {
   const calls: Array<readonly RequestRow[]> = [];
   const subscription = client.addRequestsListener((rows) => calls.push(rows));
@@ -73,9 +69,7 @@ describe('first subscribe', () => {
   it('checks native at subscribe, so a row emitted after a render read is there', () => {
     const { native, client } = setup();
     native.seedRows([row({ id: 'a' })]);
-    // A render reads before its effect subscribes.
     expect(client.getCachedRequests().map((r) => r.id)).toEqual(['a']);
-    // Native queues a row and emits it while nothing listens: the event is lost.
     native.seedRows([row({ id: 'b' })]);
     native.emit.state(row({ id: 'b' }));
     listen(client);
@@ -118,7 +112,6 @@ describe('state events', () => {
 
   it('take an unhandled-key row from native, not from the outcome', () => {
     const { native, client } = setup();
-    // A same-id mutate() reopened the entry after the outcome was journaled.
     native.seedRows([row({ state: 'queued', updatedAt: 5 })]);
     listen(client);
     native.emit.state({
@@ -146,8 +139,6 @@ describe('state events', () => {
 });
 
 describe('progress', () => {
-  // The progress view is only reachable through the hook, so these tests
-  // build the cache over a client's events directly.
   const progressSetup = () => {
     const native = createFakeNative();
     const client = createUploadClient({ native });
@@ -176,7 +167,6 @@ describe('progress', () => {
     expect(after).not.toBe(before);
     expect(after[0]).toEqual(row({ id: 'a', bytesSent: 40 }));
     expect(after[1]).toBe(before[1]);
-    // Reading again without a new event returns the same array.
     expect(cache.rowsWithProgress()).toBe(after);
   });
 
@@ -213,8 +203,6 @@ describe('rows native forgets with no event', () => {
     const { native, client, ping } = setup();
     const { calls } = listen(client);
     const { id } = await ping.mutate({ n: 1 });
-    // settle() resolves after the client handled the ack, so the cache is
-    // already up to date here.
     await native.settle(id, { kind: 'completed' });
     expect(native.getRequests()).toEqual([]);
     expect(client.getCachedRequests({ includeCancelled: true })).toEqual([]);
@@ -253,8 +241,6 @@ describe('rows native forgets with no event', () => {
     const { native, client, ping } = setup();
     listen(client);
     const { id } = await ping.mutate({ n: 1 });
-    // The fake, as Android, emits the cancelled state before cancel()
-    // resolves. cancel() itself does not drop the row.
     await client.cancel(id);
     expect(client.getCachedRequests({ includeCancelled: true })).toEqual([
       expect.objectContaining({ id, state: 'cancelled' }),
@@ -282,8 +268,6 @@ describe('rows native forgets with no event', () => {
   });
 
   it('drops a row whose outcome was acked before its last state event', async () => {
-    // Android's order: the outcome, then the last state event. Here the
-    // client gets the outcome and acks it before that state event arrives.
     const fake = createFakeNative();
     let release: (() => void) | undefined;
     const native: FakeNative = {
@@ -371,8 +355,6 @@ describe('the ack of an outcome whose row moved on', () => {
   };
 
   it('asks native when the row is not in the outcome state, and keeps it', async () => {
-    // A cancelled entry reopened by a same-id mutate(): the old outcome's
-    // ack does not forget it.
     const reopened = row({ id: 'a', state: 'queued', updatedAt: 5 });
     const { cache, readNative } = stub([reopened]);
     cache.subscribe(() => {});
@@ -402,7 +384,6 @@ describe('the ack of an outcome whose row moved on', () => {
   });
 
   it('asks native for an error outcome on a row still shown live', () => {
-    // iOS can settle a live row during the ack with no event.
     const nativeRows = [row({ id: 'a', state: 'running' })];
     const { cache, readNative } = stub(nativeRows);
     cache.subscribe(() => {});
@@ -415,9 +396,6 @@ describe('the ack of an outcome whose row moved on', () => {
 });
 
 describe('a state event that arrives after the cache removed its row', () => {
-  // Android emits a run's outcome, then its last state event. The ack of the
-  // outcome can forget the row and resolve before that state event reaches
-  // JS. This stub drives the events by hand to get that order.
   const stub = (nativeRows: RequestRow[]) => {
     let onState: ((e: unknown) => void) | undefined;
     let failReads = false;
@@ -450,7 +428,6 @@ describe('a state event that arrives after the cache removed its row', () => {
     return { cache, readNative, emitState, setFailReads };
   };
 
-  /** Ack while the row is running and native has forgotten it. */
   const ackedWhileRunning = () => {
     const nativeRows = [row({ id: 'a', state: 'running', updatedAt: 2 })];
     const s = stub(nativeRows);
@@ -470,7 +447,6 @@ describe('a state event that arrives after the cache removed its row', () => {
     emitState(row({ id: 'a', state: 'completed', updatedAt: 3 }));
     expect(cache.rows()).toEqual([]);
     expect(listener).not.toHaveBeenCalled();
-    // It asked native once instead of trusting the event.
     expect(readNative).toHaveBeenCalledTimes(1);
   });
 
@@ -495,7 +471,6 @@ describe('a state event that arrives after the cache removed its row', () => {
     emitState(reopened);
     expect(cache.rows()).toEqual([reopened]);
     expect(listener).toHaveBeenCalledTimes(1);
-    // Native showed the row again, so its next events apply without a read.
     readNative.mockClear();
     emitState(
       row({ id: 'a', state: 'running', vars: { n: 2 }, updatedAt: 10 }),
@@ -520,11 +495,8 @@ describe('a state event that arrives after the cache removed its row', () => {
       cache.acked({ id: `r${i}`, kind: 'completed' });
     }
     readNative.mockClear();
-    // r0 was pushed out by the last ack, so a live event applies as a new
-    // row with no read.
     emitState(row({ id: 'r0', state: 'running' }));
     expect(readNative).not.toHaveBeenCalled();
-    // r1 is still kept, so its late event is checked and dropped.
     emitState(row({ id: 'r1', state: 'running' }));
     expect(readNative).toHaveBeenCalledTimes(1);
     expect(cache.rows().map((r) => r.id)).toEqual(['r0']);
@@ -537,8 +509,6 @@ describe('a state event that arrives after the cache removed its row', () => {
     }
     listener.mockClear();
     readNative.mockClear();
-    // 'a' is out of the set, but a settled state for an id the cache does
-    // not hold is checked too.
     emitState(row({ id: 'a', state: 'completed', updatedAt: 3 }));
     expect(readNative).toHaveBeenCalledTimes(1);
     expect(cache.rows()).toEqual([]);
@@ -554,7 +524,6 @@ describe('a state event that arrives after the cache removed its row', () => {
       row({ id: 'a', state: 'queued', updatedAt: 9 }),
     ]);
     emitState(row({ id: 'a', state: 'running', updatedAt: 10 }));
-    // The row is shown now, so its settled state applies too.
     emitState(row({ id: 'a', state: 'error', updatedAt: 11 }));
     expect(cache.rows()).toEqual([
       row({ id: 'a', state: 'error', updatedAt: 11 }),
@@ -572,17 +541,14 @@ describe('a state event that arrives after the cache removed its row', () => {
     const { cache, emitState, readNative, nativeRows, subscription } =
       ackedWhileRunning();
     cache.acked({ id: 'b', kind: 'completed' });
-    // A component replaces the last listener in one commit: a full read.
     subscription();
     const reopened = row({ id: 'b', state: 'queued', updatedAt: 9 });
     nativeRows.push(reopened);
     cache.subscribe(() => {});
     expect(cache.rows()).toEqual([reopened]);
     readNative.mockClear();
-    // 'b' is shown again, so its event applies without a read.
     emitState(row({ id: 'b', state: 'running', updatedAt: 10 }));
     expect(readNative).not.toHaveBeenCalled();
-    // The late event of 'a', queued before the new subscribe, is checked.
     emitState(row({ id: 'a', state: 'completed', updatedAt: 3 }));
     expect(readNative).toHaveBeenCalledTimes(1);
     expect(cache.rows().map((r) => r.id)).toEqual(['b']);
@@ -601,8 +567,6 @@ describe('a state event that arrives after the cache removed its row', () => {
   });
 
   it('does not bring back a row that cancel() forgot while it was shown live', () => {
-    // Native settled the row as an error, then cancel() forgot it before
-    // the error state event reached JS.
     const nativeRows = [row({ id: 'a', state: 'running' })];
     const { cache, emitState, readNative } = stub(nativeRows);
     cache.subscribe(() => {});
@@ -616,8 +580,6 @@ describe('a state event that arrives after the cache removed its row', () => {
   });
 
   it('keeps a live row that cancel() moved to cancelled until its ack', () => {
-    // Android's order: the cancelled state event arrives before cancel()
-    // resolves, and native keeps the row until the ack.
     const cancelledRow = row({ id: 'a', state: 'cancelled', updatedAt: 3 });
     const nativeRows = [row({ id: 'a', state: 'running' })];
     const { cache, emitState } = stub(nativeRows);
@@ -662,15 +624,12 @@ describe('unsubscribe and subscribe again', () => {
     const kept = client.getCachedRequests();
     first.subscription.remove();
     await flush();
-    // A change with no event while nobody listens.
     native.seedRows([row({ id: 'b' })]);
     getRequests.mockClear();
     const second = listen(client);
     expect(getRequests).toHaveBeenCalledTimes(1);
     expect(client.getCachedRequests().map((r) => r.id)).toEqual(['a', 'b']);
-    // Row 'a' did not change, so it keeps its identity.
     expect(client.getCachedRequests()[0]).toBe(kept[0]);
-    // No call while the listener registers; it reads the rows itself.
     expect(second.calls).toHaveLength(0);
   });
 
@@ -836,7 +795,6 @@ describe('addRequestsListener', () => {
     const cancels: Array<Promise<void>> = [];
     client.addRequestsListener((rows) => {
       seen.push(rows.map((r) => r.id));
-      // Reads native and starts a cancel from inside the notification.
       client.getRequests();
       if (cancels.length === 0 && !rows.some((r) => r.id === first)) {
         cancels.push(client.cancel(second));
@@ -847,14 +805,12 @@ describe('addRequestsListener', () => {
     expect(cancels).toHaveLength(1);
     expect(client.getCachedRequests()).toEqual([]);
     expect(native.getRequests()).toEqual([]);
-    // The completed state event, the drop after the ack, then the cancel.
     expect(seen.slice(-2)).toEqual([[second], []]);
     expect(warnings).toEqual([]);
   });
 });
 
 describe('selector work', () => {
-  /** An array that counts reads of its elements. */
   const counted = (rows: RequestRow[]) => {
     const reads = { count: 0 };
     const proxy = new Proxy(rows, {
@@ -875,7 +831,6 @@ describe('selector work', () => {
       createSelector(() => proxy, { id: `r${i}` }),
     );
     const results = selectors.map((select) => select());
-    // One index build reads each row once; 50 selectors share it.
     expect(reads.count).toBe(100);
     expect(results[7]).toEqual([many[7]]);
     expect(selectors[7]!()).toBe(results[7]);
@@ -946,8 +901,6 @@ describe('guards', () => {
       addListener: client.addListener,
       warn,
     });
-    // The cache's listener is registered first, so a throw in it would stop
-    // the app's listener below.
     cache.subscribe(() => {
       throw new Error('boom');
     });
@@ -979,15 +932,11 @@ describe('with nothing listening', () => {
   it('drops the rows at an ack instead of reading native', async () => {
     const { native, client, ping, getRequests } = setup();
     const { id } = await ping.mutate({ n: 1 });
-    // A read with no listener fills the cache, then nobody listens.
     client.getCachedRequests();
     native.seedRows([row({ id, key: 'ping', state: 'running' })]);
     getRequests.mockClear();
-    // The cached row is queued, the outcome completed: with a listener this
-    // would read native.
     await native.settle(id, { kind: 'completed' });
     expect(getRequests).not.toHaveBeenCalled();
-    // The next read takes native's rows.
     expect(client.getCachedRequests()).toEqual([]);
   });
 

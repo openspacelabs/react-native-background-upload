@@ -1,7 +1,3 @@
-// The pattern for an app that builds its client at module load: the
-// TurboModuleRegistry mock hands out one fake, so the default client and
-// every createUploadClient() run on it. The factory may require the fake
-// because testing.ts loads no react-native code at runtime.
 jest.mock('react-native', () => {
   const { createFakeNative } = jest.requireActual('../testing');
   const fake = createFakeNative();

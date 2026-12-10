@@ -10,21 +10,20 @@ class ChunkedPartsTest {
   @Test
   fun `tilesExactly covers the edge shapes`() {
     assertTrue(ChunkedParts.tilesExactly(listOf(part(0, 100), part(100, 250)), 250))
-    assertTrue(ChunkedParts.tilesExactly(listOf(part(100, 250), part(0, 100)), 250)) // any order
+    assertTrue(ChunkedParts.tilesExactly(listOf(part(100, 250), part(0, 100)), 250))
     assertFalse(ChunkedParts.tilesExactly(emptyList(), 0))
-    assertFalse(ChunkedParts.tilesExactly(listOf(part(0, 0)), 0)) // empty range
-    assertFalse(ChunkedParts.tilesExactly(listOf(part(0, 100), part(150, 250)), 250)) // gap
-    assertFalse(ChunkedParts.tilesExactly(listOf(part(0, 150), part(100, 250)), 250)) // overlap
-    assertFalse(ChunkedParts.tilesExactly(listOf(part(50, 250)), 250)) // not from 0
-    assertFalse(ChunkedParts.tilesExactly(listOf(part(0, 200)), 250)) // short
-    assertFalse(ChunkedParts.tilesExactly(listOf(part(0, 251)), 250)) // past the end
+    assertFalse(ChunkedParts.tilesExactly(listOf(part(0, 0)), 0))
+    assertFalse(ChunkedParts.tilesExactly(listOf(part(0, 100), part(150, 250)), 250))
+    assertFalse(ChunkedParts.tilesExactly(listOf(part(0, 150), part(100, 250)), 250))
+    assertFalse(ChunkedParts.tilesExactly(listOf(part(50, 250)), 250))
+    assertFalse(ChunkedParts.tilesExactly(listOf(part(0, 200)), 250))
+    assertFalse(ChunkedParts.tilesExactly(listOf(part(0, 251)), 250))
   }
 
   @Test
   fun `the same parts in another order are the same upload`() {
     val a = listOf(part(0, 100), part(100, 250))
     assertTrue(ChunkedParts.sameParts(a, a.reversed()))
-    // Headers are not compared: a resume sends fresh ones.
     assertTrue(ChunkedParts.sameParts(a, a.map { it.copy(headers = mapOf("X" to "new")) }))
   }
 

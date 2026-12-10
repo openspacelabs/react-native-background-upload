@@ -47,7 +47,7 @@ final class BodyStagingTests: XCTestCase {
     let boundary = String(ct.dropFirst("multipart/form-data; boundary=".count))
     let text = try String(contentsOf: dir.appendingPathComponent(staged.relativePath))
     let sections = text.components(separatedBy: "--\(boundary)")
-    XCTAssertEqual(sections.count, 4) // preamble, two fields, closing
+    XCTAssertEqual(sections.count, 4)
     XCTAssertTrue(sections[1].contains(#"Content-Disposition: form-data; name="request""#))
     XCTAssertTrue(sections[1].contains("\r\n\r\n{\"id\":\"p1\"}\r\n"))
     XCTAssertTrue(sections[2].contains(#"name="image"; filename="photo.jpg""#), "filename defaults to the last path component")
@@ -99,7 +99,6 @@ final class BodyStagingTests: XCTestCase {
     XCTAssertTrue(FileIO.exists(src), "the check runs before the move")
   }
 
-  // A crash between the move and the entry save left the bytes as a blob.
   func testPartsAdoptExistingBlobAfterACrash() throws {
     writeFile(dir.appendingPathComponent("blob-crashed"), bytes: 20)
     let staged = try BodyStaging.stage(.parts(file: root.appendingPathComponent("gone.mp4").path),

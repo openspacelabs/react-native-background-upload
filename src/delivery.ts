@@ -11,32 +11,18 @@ import type {
   StateEvent,
 } from './types';
 
-/**
- * The journaled terminal outcome that native emits on `onSettled` and returns
- * from `getUnacknowledgedEvents()`. Both carry the same shape, so a live event
- * and a replayed one take the same path here.
- */
 export type SettledEvent = {
-  /** A UUID string that native mints when it journals the outcome. */
   eventId: string;
   id: string;
   key: string;
   vars: Json;
-  /** Native outcome time, epoch ms. */
   at: number;
   attempts: number;
   requestId?: string;
-  /**
-   * Counts deliveries that reached a JS listener: 1 on the first, +1 per
-   * replay. An outcome journaled while no listener exists starts at 0 and is
-   * not emitted live. When native omits it, the JS layer treats it as 1.
-   */
   deliveries?: number;
-  /** The entry's real state, for the unhandled-key row. */
   state: RequestState;
   bytesSent?: number;
   totalBytes?: number;
-  /** The last attempt's target. `partIndex` is set for a chunked upload. */
   url: string;
   method: Method;
   partIndex?: number;
@@ -47,48 +33,22 @@ export const HANDLER_WARNING_MS = 30_000;
 type DeliveryDeps = {
   native: Pick<Spec, 'getUnacknowledgedEvents' | 'ackEvents' | 'onSettled'>;
   lookup: (key: string) => AnyDefinition | undefined;
-  /** Feeds the client's `state` listeners. */
   emitState: (event: StateEvent) => void;
-  /**
-   * Called after the ack of an outcome resolved, so the client's row cache
-   * can drop a row that native forgot with no event. Not called when the ack
-   * failed. A throw is a warning and changes nothing in delivery.
-   */
   onAcked?: (event: SettledEvent) => void;
   warn?: (message: string, detail?: unknown) => void;
   handlerWarningMs?: number;
 };
 
 export type Delivery = {
-  /** Subscribes, drains the journal, then goes live. A second call is a no-op. */
   start: () => void;
-  /** Delivery for `id` waits until this promise has settled. */
   trackMutate: (id: string, pending: Promise<unknown>) => void;
-  /**
-   * Call after `define()` registers `key`. The outcomes that reached `key`
-   * before it had a definition are routed again, in their original order.
-   */
   release: (key: string) => void;
-  /**
-   * Call before and after native `cancel(id)`. Drops the held outcomes of
-   * `id`, so a later `define()` does not run a handler for them.
-   */
   forget: (id: string) => void;
 };
 
 const errorMessage = (e: unknown): string =>
   e instanceof Error ? e.message : String(e);
 
-/**
- * Routes settled outcomes to the definitions' handlers and acknowledges them
- * afterwards. Rules: journal before emit is native's job; here it is dedupe by
- * eventId, drop a malformed event, run one id's outcomes in order, wait for
- * the id's in-flight mutate(), ack a cancelled outcome, look up the key, run
- * the handler, ack after its promise resolves. An unknown key or a rejected
- * handler leaves the outcome unacknowledged, so native redelivers it at the
- * next launch. An outcome with an unknown key is also held, and `release()`
- * routes it again when `define()` registers the key in the same session.
- */
 export const createDelivery = ({
   native,
   lookup,
@@ -99,19 +59,11 @@ export const createDelivery = ({
 }: DeliveryDeps): Delivery => {
   const seen = new Set<string>();
   const pendingMutates = new Map<string, Promise<void>>();
-  // The tail of each id's delivery chain. Outcomes of one id run in order,
-  // one handler at a time. Different ids run concurrently.
   const lanes = new Map<string, Promise<void>>();
   let subscription: EventSubscription | undefined;
-  // Live events that arrive while the journal drains wait here, so replayed
-  // outcomes deliver first.
   const buffer: SettledEvent[] = [];
   let live = false;
-  // Outcomes whose key had no definition when they were routed, by key, then
-  // by eventId. A Map keeps insertion order, which is each id's lane order.
   const held = new Map<string, Map<string, SettledEvent>>();
-  // Held outcomes whose key is now defined, by id, in their original order.
-  // Each waits for its turn in its id's lane.
   const released = new Map<string, SettledEvent[]>();
 
   const trackMutate = (id: string, pending: Promise<unknown>): void => {
@@ -137,11 +89,6 @@ export const createDelivery = ({
       warn(`delivery: ackEvents failed for ${eventId}`, e);
       return;
     }
-    // Display only: the ack has already landed, and a throw here is caught.
-    // This runs one promise turn after ackEvents() resolves, with no other
-    // await before it. createFakeNative().settle() counts on that order to
-    // resolve after the row cache dropped the row; an await added above
-    // breaks that test helper (requests.test.ts "drops a completed row").
     try {
       onAcked?.(event);
     } catch (e) {
@@ -213,7 +160,6 @@ export const createDelivery = ({
     await definition.onSuccess?.(data, vars, meta);
   };
 
-  /** True when the handler settled, so the outcome may be acknowledged. */
   const runHandler = async (
     event: SettledEvent,
     definition: AnyDefinition,
@@ -252,7 +198,6 @@ export const createDelivery = ({
     }
   };
 
-  /** Runs `task` after the previous delivery for `id` has settled. */
   const enqueueForId = (id: string, task: () => Promise<void>): void => {
     const prior = lanes.get(id) ?? Promise.resolve();
     const next = prior.then(task).catch((e) => {
@@ -266,17 +211,12 @@ export const createDelivery = ({
     });
   };
 
-  /** Delivery for `id` waits until the caller of mutate() has the id. */
   const waitForMutate = async (id: string): Promise<void> => {
     const pending = pendingMutates.get(id);
     if (!pending) {
       return;
     }
     await pending;
-    // The enqueue promise settles before mutate()'s own await and before
-    // the caller's continuation, both microtasks. A macrotask puts the
-    // handler after them, so the caller has the id before any handler
-    // sees it.
     await new Promise<void>((resolve) => setTimeout(resolve, 0));
   };
 
@@ -286,10 +226,7 @@ export const createDelivery = ({
     held.set(event.key, forKey);
   };
 
-  /** Settles one outcome after its id's mutate() wait. Runs in its lane. */
   const settle = async (event: SettledEvent): Promise<void> => {
-    // A cancelled outcome has no handler, so it acks whether or not the key
-    // is still defined.
     if (event.kind === 'cancelled') {
       await ack(event);
       return;
@@ -317,7 +254,6 @@ export const createDelivery = ({
     return next;
   };
 
-  /** The task that release() adds to an idle lane. */
   const drainReleased = async (id: string): Promise<void> => {
     for (
       let event = takeReleased(id);
@@ -329,14 +265,8 @@ export const createDelivery = ({
     }
   };
 
-  /** The outcome's own steps, run inside its id's lane. */
   const route = async (event: SettledEvent): Promise<void> => {
     await waitForMutate(event.id);
-    // define() can release an earlier outcome of this id while this one
-    // waited. That outcome goes first, so the id's order holds. The loop is
-    // inline, not drainReleased(): the last empty check and settle()'s
-    // lookup must run in one synchronous step, with no await between them
-    // where a define() could slip in.
     for (
       let next = takeReleased(event.id);
       next !== undefined;
@@ -362,9 +292,6 @@ export const createDelivery = ({
       return;
     }
     seen.add(event.eventId);
-    // A journal written by an older native build can carry another shape.
-    // Such an entry is neither acked nor routed. The seen set keeps the
-    // warning to one per eventId.
     if (!isWellFormed(event)) {
       warn(
         `delivery: dropped a malformed settled event ${event.eventId}. It has no string key, kind and id.`,
@@ -379,8 +306,6 @@ export const createDelivery = ({
     if (subscription) {
       return;
     }
-    // Subscribe first, so nothing that settles during the drain is missed.
-    // The eventId dedupe absorbs an event that shows up in both.
     subscription = native.onSettled((raw) => {
       const event = raw as SettledEvent;
       if (live) {
@@ -416,9 +341,6 @@ export const createDelivery = ({
       released.set(event.id, queue);
       ids.add(event.id);
     });
-    // When the lane is idle this task routes them. When an outcome of the id
-    // already waits in the lane, that one routes them first and this task
-    // finds nothing left.
     ids.forEach((id) => enqueueForId(id, () => drainReleased(id)));
   };
 

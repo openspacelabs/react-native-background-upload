@@ -3,19 +3,16 @@ package ai.openspace.backgroundupload
 import java.io.IOException
 import java.util.UUID
 
-/** How a run ended. */
 sealed class Settlement {
   abstract val url: String
   abstract val method: String
 
-  /** [response] is null for a chunked completion. */
   data class Completed(
     val response: UploadResponse?,
     override val url: String,
     override val method: String,
   ) : Settlement()
 
-  /** [bytesSent] is the live bytes of a simple entry's last attempt; null keeps the stored value. */
   data class Failed(
     val errorKind: String,
     val message: String,
@@ -27,20 +24,8 @@ sealed class Settlement {
   ) : Settlement()
 }
 
-/**
- * The entry was paused, cancelled, replaced, or forgotten under a running
- * worker. The worker stops without a transition; the module owns what
- * happened. Not a CancellationException: it must fail a chunked part's
- * scope so the sibling parts stop too.
- */
 class NotOwnedException(id: String) : Exception("entry '$id' is no longer owned by this run")
 
-/**
- * Every transition the network causes: running, one attempt, part accepted,
- * awaiting-auth, queued-with-backoff, a system stop, and the settle. Each is
- * a `compute` guarded by the run's [generation], so a cancel, pause, or
- * replace that landed first always wins.
- */
 class WorkerOps(
   private val store: QueueStore,
   private val journal: EventJournal,
@@ -51,15 +36,6 @@ class WorkerOps(
 ) {
   enum class ParkResult { PARKED, REISSUE, NOT_OWNED }
 
-  /**
-   * Takes a queued entry. Null when there is nothing to run.
-   *
-   * A journal record of the entry's own generation means a settle was
-   * journaled and its store write was lost (a process death between the
-   * two, or a failed save). WorkManager can run the entry again before any
-   * boot sweep. Then begin applies the record, as the sweep does, and does
-   * not send the request again.
-   */
   fun begin(id: String): QueueEntry? {
     val now = clock()
     var row: QueueEntry? = null
@@ -83,19 +59,12 @@ class WorkerOps(
     return taken
   }
 
-  /** The stored entry, while this run still owns it. */
   fun latest(id: String, generation: Int): QueueEntry {
     val e = store.load(id)
     if (!EntryTransitions.isOwnedRun(e, generation)) throw NotOwnedException(id)
     return e!!
   }
 
-  /**
-   * Write-ahead for one attempt: attempts + 1 and the X-Request-Id, persisted
-   * before the request is sent. Clears a short backoff's nextAttemptAt, and
-   * emits the row when it did. Returns the fresh entry, whose headers the
-   * attempt uses.
-   */
   fun recordAttempt(id: String, generation: Int, requestId: String): QueueEntry {
     val now = clock()
     var clearedBackoff = false
@@ -112,11 +81,6 @@ class WorkerOps(
     return next
   }
 
-  /**
-   * A short backoff the worker waits out in place: the row stays running
-   * and carries [nextAttemptAt]. Best effort; a lost write only hides the
-   * time. For a chunked entry, a sibling part's next attempt clears it.
-   */
   fun backingOff(id: String, generation: Int, nextAttemptAt: Long) {
     val now = clock()
     var applied = false
@@ -129,7 +93,6 @@ class WorkerOps(
     if (applied && next != null) events.state(next.toRow())
   }
 
-  /** A chunked part the server accepted. Best effort, as v9: a lost flag only re-sends that part later. */
   fun markAccepted(id: String, generation: Int, index: Int): QueueEntry? =
     store.update(id) { e ->
       val parts = e.descriptor?.parts
@@ -144,25 +107,6 @@ class WorkerOps(
       }
     }
 
-  /**
-   * A `transient` [rule] matched this response. The count, keyed by the
-   * rule's identity, is checked and raised under the store lock, so two
-   * writers cannot both pass the cap. [partStart] is null for a simple
-   * entry, which counts on the entry; a chunked entry counts on the part
-   * with that range start, so each part gets the full maxRetries.
-   *
-   * The start names the part, as in carryAccepted. Within one generation the
-   * parts keep their order: JS rejects a parts list that is not sorted
-   * ascending, and a live re-mutate keeps the generation only when
-   * ChunkedParts.sameParts matches, so the list has the same ranges in the
-   * same order. The index would work today. The start is a defensive choice:
-   * it stays right if either rule changes.
-   *
-   * Returns false when the count is already at the rule's maxRetries; the
-   * caller then settles the response as terminal. A lost write, another
-   * generation, or no part with that start allows the retry: one retry too
-   * many, never one too few.
-   */
   fun recordTransientHit(id: String, generation: Int, partStart: Long?, rule: UploadOutcome.TransientRule): Boolean {
     val key = rule.identity
     val cap = rule.maxRetries
@@ -190,20 +134,6 @@ class WorkerOps(
     return within
   }
 
-  /**
-   * Journal, then transition, then emit, all under the store lock, so a
-   * cancel, pause, or replace lands either before (this run's outcome is
-   * dropped) or after. Returns whether this run's outcome stands.
-   *
-   * A failed journal write holds the record in memory ([EventJournal.appendOrHold]):
-   * the request already ran, and a retry would send it twice. A failed
-   * store write leaves the record for the ack, the next [begin], or the
-   * boot sweep to apply.
-   *
-   * A record of this generation already in the journal (a cancel whose
-   * entry save failed) wins: it is applied, as [begin] does, and this run's
-   * outcome is dropped. One life has one outcome.
-   */
   fun settle(id: String, generation: Int, s: Settlement): Boolean {
     val now = clock()
     val completed = s is Settlement.Completed
@@ -226,8 +156,6 @@ class WorkerOps(
         return@locked
       }
       val state = if (completed) EntryState.COMPLETED else EntryState.ERROR
-      // A failed simple entry keeps the live bytes of its last attempt; a
-      // chunked one keeps its accepted bytes (the stored value).
       val bytesSent = if (completed) e.totalBytes else failed?.bytesSent ?: e.bytesSent
       val record = EventJournal.SettledRecord(
         eventId = UUID.randomUUID().toString(),
@@ -237,7 +165,7 @@ class WorkerOps(
         at = now,
         attempts = e.attempts,
         requestId = e.lastRequestId,
-        deliveries = 0, // the journal sets it
+        deliveries = 0,
         state = state.wire,
         bytesSent = bytesSent,
         totalBytes = e.totalBytes,
@@ -254,9 +182,7 @@ class WorkerOps(
         cancelReason = null,
         generation = generation,
       )
-      // 1. The durable outcome. It never throws.
       delivered = journal.appendOrHold(record) { store.referencedEventIds() + record.eventId }
-      // 2. The transition.
       val next = EntryTransitions.toSettled(e, state, record.eventId, bytesSent, now)
       try {
         store.save(next)
@@ -270,28 +196,14 @@ class WorkerOps(
       settled?.let { events.state(it.toRow()) }
       return false
     }
-    // 3 and 4. Best effort.
     if (record.deliveries > 0) journal.listener()?.let { events.settled(record, it) }
     settled?.let { events.state(it.toRow()) }
     return true
   }
 
-  /**
-   * Whether the stored entry holds newer headers than the ones an attempt
-   * sent. [headerGeneration] is the entry's own value from [recordAttempt],
-   * so it always belongs to the headers that went out. The settings value
-   * is not used: updateHeaders() bumps it before it patches the entries.
-   */
   fun hasNewerHeaders(id: String, generation: Int, headerGeneration: Int): Boolean =
     latest(id, generation).headerGeneration > headerGeneration
 
-  /**
-   * A 401/403. [headerGeneration] is the entry's value from [recordAttempt].
-   * When the entry got newer headers since, the attempt re-issues at once
-   * instead of parking. The check is inside the store lock, and
-   * updateHeaders() patches entries inside it too, so it either patched
-   * this entry first (REISSUE) or finds it parked and requeues it.
-   */
   fun park(id: String, generation: Int, headerGeneration: Int): ParkResult {
     val now = clock()
     var result = ParkResult.NOT_OWNED
@@ -308,12 +220,10 @@ class WorkerOps(
         }
       }
     }
-    // A parked entry gets no row. updateHeaders() or a same-id enqueue starts it again.
     if (result == ParkResult.PARKED && next != null) events.state(next.toRow())
     return result
   }
 
-  /** A backoff longer than a worker waits: back to queued, woken at [nextAttemptAt]. */
   fun release(id: String, generation: Int, nextAttemptAt: Long, streak: Int): Boolean {
     val now = clock()
     var applied = false
@@ -329,7 +239,6 @@ class WorkerOps(
     return true
   }
 
-  /** A system stop. A paused or cancelled entry is the module's, so only a running one moves. Never journals. */
   fun stopped(id: String, generation: Int) {
     val now = clock()
     var applied = false

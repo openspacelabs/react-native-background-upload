@@ -1,12 +1,10 @@
 import Foundation
 
-/// A rejection that crosses to JS with a code.
 struct EnqueueError: Error {
   let code: String
   let message: String
 
   static func storage(_ message: String) -> EnqueueError { EnqueueError(code: "E_STORAGE", message: message) }
-  /// Input native cannot send: a bad URL scheme, header, body kind or tiling.
   static func invalid(_ message: String) -> EnqueueError { EnqueueError(code: "E_INVALID", message: message) }
   static func running(_ id: String) -> EnqueueError {
     EnqueueError(code: "E_RUNNING", message: "enqueue: '\(id)' is running; a different body is accepted once it stops")
@@ -16,7 +14,6 @@ struct EnqueueError: Error {
   }
 }
 
-/// A terminal outcome, before it is journaled.
 enum Outcome {
   case completed(RawResponseRecord)
   case error(OutcomeErrorRecord)
@@ -27,10 +24,6 @@ enum Outcome {
   }
 }
 
-/// Whether the app is active. Set from the UIApplication notifications, on
-/// the main thread, and read on the coordinator queue when a task is
-/// created. Lock-guarded and set without a hop, so a task created right after
-/// the app resigns is tagged as a background task.
 final class AppActivity {
   private let lock = NSLock()
   private var active = false
@@ -41,26 +34,8 @@ final class AppActivity {
   }
 }
 
-/// The queue's owner. It holds the store, the settings, the in-memory index,
-/// the journal and the task map, schedules every entry, and makes every
-/// emit. Every state change runs on one serial queue, which the chunked
-/// coordinator shares. Rules it keeps:
-/// - Write-ahead: an entry, its body and each attempt ordinal are on disk
-///   before a task exists.
-/// - Journal before emit: a terminal is a journal file before any emit.
-/// - Store first, then index, then the `state` event.
-/// - The module queue never waits on this queue, except the synchronous
-///   delegate hops, which never wait on JS.
-///
-/// The files next to this one extend it: enqueue and the same-id rules,
-/// simple attempts, outcomes (settle, ack, forget), and relaunch
-/// reconciliation.
 final class QueueCoordinator {
   static let queueLabel = "ai.openspace.rnbgupload.queue"
-  /// How long after the app becomes active the background tasks are
-  /// replaced. After a suspension, the daemon's progress and completions
-  /// for the tasks reach this process after didBecomeActive. Waiting lets
-  /// them land, so a task that already sent its body is not seen as unstarted.
   static let replaceDelayMs = 2_000
 
   let queue: DispatchQueue
@@ -75,43 +50,20 @@ final class QueueCoordinator {
 
   let now: () -> Double
   let random: () -> Double
-  /// Runs `block` on `queue` after `delayMs`. Injected so tests control time.
   let schedule: (_ delayMs: Int, _ block: @escaping () -> Void) -> Void
 
   var settings: QueueSettings
-  /// true while settings.json holds an older value than `settings`, because
-  /// a save failed. The next settings call and the next app activation try
-  /// the save again.
   var settingsBehind = false
-  /// false until the first reconcile has matched the daemon's tasks to the
-  /// entries. Until then nothing issues: a task made now could duplicate one
-  /// the daemon already holds. Reconcile issues whatever waited.
   var ready = false
-  /// Every task this process created or adopted, by TaskMap key.
   var liveTasks: [String: (id: String, task: UploadTask)] = [:]
-  /// When each simple entry's latest task begins (its begin date, or when it
-  /// was made), by id. In memory only: the floor in scheduleRetry.
   var attemptStarts: [String: Double] = [:]
-  /// Bumped by scheduleReplace: only the latest scheduled replace runs.
   var replaceGeneration = 0
-  /// Open grace waits (a completion that may still replay), by name. While
-  /// any is open, or a part slice is queued, `afterGrace` holds the
-  /// background completion handler release (whenIdle).
   var graces: [String: Grace] = [:]
   var afterGrace: [() -> Void] = []
-  /// Seconds left in a background wake (UIApplication's
-  /// backgroundTimeRemaining). When it drops under wakeReserveSeconds, the
-  /// held blocks stop waiting for queued part slices. nil: no limit (tests,
-  /// and the SPM target, which has no UIKit). Read on the queue, only while
-  /// a held block waits for slices.
   var wakeTimeRemaining: (() -> TimeInterval)?
   static let wakeReserveSeconds: TimeInterval = 5
-  /// Settle outcomes (never a user cancel) whose journal write failed, by
-  /// eventId. They were emitted live; a timer retries the write while the
-  /// entry still names them.
   var pendingJournal: [String: JournaledEvent] = [:]
   lazy var chunked = ChunkedCoordinator(self)
-  /// What takeDiagnostics() returns. Set in init, with the clock.
   let diagnostics: DiagnosticLog
 
   init(store: QueueStore, journal: EventJournal, taskMap: TaskMap, transport: Transport,
@@ -132,47 +84,27 @@ final class QueueCoordinator {
       queue.asyncAfter(deadline: .now() + .milliseconds(ms), execute: block)
     }
     settings = store.loadSettings()
-    // First: a promoted entry must load below, and never count as a
-    // directory with no entry.
     store.promoteInterruptedSaves()
     finishSetAsideForgets()
-    // Synchronous, before any session exists, so getRequests() is warm by
-    // the time JS can call it, legacy rows included.
     index.load(store.all())
     importLegacyIfNeeded()
-    // After a settings save that never landed, settings.json can hold an
-    // older header generation than an entry or a task tag (taskWillBegin
-    // re-tags a task without saving its entry). The next updateHeaders must
-    // go above all of them, or a 401 under the newest headers parks.
     settings.headerGeneration = max(settings.headerGeneration,
                                     index.entries().map(\.headerGeneration).max() ?? 0,
                                     taskMap.maxHeaderGeneration() ?? 0)
     recordBootSnapshot()
   }
 
-  /// One boot snapshot per process, after the import so its legacy rows
-  /// count. The disk count runs on the diagnostic log's queue, so it delays
-  /// neither the thread that creates the coordinator nor `queue`.
-  ///
-  /// Then the orphan cleanup (`QueueStore.removeOrphans`) runs on `queue`,
-  /// over the orphans the count listed, and only when there are any. On
-  /// `queue`, no enqueue is between staging its body and saving its entry:
-  /// enqueue runs there from start to end. The cleanup is one block on
-  /// `queue`, so it runs before or after reconcile, never during it. The
-  /// snapshot reports what is left and what it deleted.
   private func recordBootSnapshot() {
     let legacyIds = index.entries().filter(\.legacy).map(\.id)
     let store = self.store
     let log = diagnostics
     let queue = self.queue
-    // The boot time, read here: the count must not call `now` off this thread.
     let at = now()
     log.perform {
       let (found, warnings) = store.countLeftovers(legacyIds: legacyIds)
       for w in warnings { log.warn(w.message, error: w.error, at: at) }
       var orphans = found.orphans
       if !found.orphanDirs.isEmpty {
-        // The log's queue waits for `queue`; `queue` never waits for it.
         let removed = queue.sync { store.removeOrphans(found.orphanDirs, now: at) }
         for w in removed.warnings { log.warn(w.message, error: w.error, at: at) }
         orphans = orphans.afterCleanup(removedDirs: removed.removedDirs, removedBytes: removed.removedBytes)
@@ -182,10 +114,6 @@ final class QueueCoordinator {
     }
   }
 
-  // MARK: - Module methods
-
-  /// The diagnostic records, then none. Waits for the boot count, off the
-  /// coordinator queue.
   func takeDiagnostics(_ completion: @escaping ([[String: Any]]) -> Void) {
     diagnostics.take(completion)
   }
@@ -194,7 +122,6 @@ final class QueueCoordinator {
     queue.async {
       var next = self.settings
       next.apply(configure: options)
-      // The same options write nothing, unless an earlier save failed.
       guard next != self.settings else { return self.retrySettingsSave() }
       self.applySettings(next)
     }
@@ -218,11 +145,6 @@ final class QueueCoordinator {
     }
   }
 
-  /// pause(scope). `{}` turns the global gate on; `{ keys }` adds the keys
-  /// to the paused set. Each live entry that is now paused stops: every task
-  /// is cancelled with purpose "pause", so its NSURLErrorCancelled produces
-  /// no outcome and no attempt event. A single body restarts from byte 0 on
-  /// resume; a chunked upload keeps its accepted parts.
   func pause(_ scope: [String: Any], resolve: @escaping () -> Void,
              reject: @escaping (String, String) -> Void) {
     changeGate(scope, method: "pause", resolve: resolve, reject: reject) { next, keys in
@@ -230,9 +152,6 @@ final class QueueCoordinator {
     }
   }
 
-  /// resume(scope). `{}` turns the global gate off; `{ keys }` removes the
-  /// keys from the paused set. An entry another scope still pauses stays
-  /// paused.
   func resume(_ scope: [String: Any], resolve: @escaping () -> Void,
               reject: @escaping (String, String) -> Void) {
     changeGate(scope, method: "resume", resolve: resolve, reject: reject) { next, keys in
@@ -240,9 +159,6 @@ final class QueueCoordinator {
     }
   }
 
-  /// Parses the scope, applies the changed settings, then moves every entry
-  /// whose paused state changed. `change` gets nil keys for the whole queue.
-  /// A failed save does not reject: see applySettings.
   private func changeGate(_ scope: [String: Any], method: String, resolve: @escaping () -> Void,
                           reject: @escaping (String, String) -> Void,
                           change: @escaping (inout QueueSettings, Set<String>?) -> Void) {
@@ -263,15 +179,10 @@ final class QueueCoordinator {
     }
   }
 
-  /// Moves every live entry to match the gates. See applyPauseGate.
   func applyPauseGates() {
     for e in index.entries() { applyPauseGate(e) }
   }
 
-  /// An entry is paused when the global gate is on or its key is paused.
-  /// A live entry that should be paused stops and moves to 'paused'. A
-  /// paused entry that should not be moves back: to awaiting-auth when it
-  /// was parked, else to queued and issues.
   func applyPauseGate(_ e: QueueEntry) {
     guard e.isLive, !e.legacy else { return }
     let gated = settings.isPaused(e.key)
@@ -290,12 +201,6 @@ final class QueueCoordinator {
     }
   }
 
-  /// Live entry: journal 'cancelled' (user); forgotten after its ack.
-  /// Settled entry: forgotten now, with its unacked outcomes. No row: the id
-  /// directory is deleted when it has no entry file.
-  /// When the journal or the store cannot be written, rejects E_STORAGE and
-  /// changes nothing: the entry keeps running (or stays settled), and JS may
-  /// call again.
   func cancel(_ id: String, resolve: @escaping () -> Void, reject: @escaping (String, String) -> Void) {
     queue.async {
       guard let e = self.index.entry(id) else {
@@ -323,13 +228,6 @@ final class QueueCoordinator {
     }
   }
 
-  /// Persisted. Queued and future entries with no wifiOnly of their own use
-  /// the session it picks. Such a queued entry whose retry waits in the
-  /// daemon moves to the new session; a running task finishes where it
-  /// started (session config is fixed). An entry that pins wifiOnly stays.
-  /// The value it already has writes nothing and resolves, so a call at
-  /// every app start does not fail on a full disk. A failed save does not
-  /// reject either: see applySettings.
   func setWifiOnly(_ enabled: Bool, resolve: @escaping () -> Void,
                    reject: @escaping (String, String) -> Void) {
     queue.async {
@@ -345,7 +243,6 @@ final class QueueCoordinator {
           && e.wifiOnly == nil {
           let remaining = e.nextAttemptAt.map { Int($0 - self.now()) }
           self.cancelTasks(e.id, purpose: .superseded)
-          // The waiting attempt never ran: keep its ordinal and request id.
           self.issue(e.id, delayMs: remaining.flatMap { $0 > 0 ? $0 : nil }, advanceAttempt: false)
         }
       }
@@ -353,10 +250,6 @@ final class QueueCoordinator {
     }
   }
 
-  /// Merges the patch into every entry not yet forgotten (names match
-  /// without regard to case) and bumps the header generation. Parked entries
-  /// go back to queued and issue. Resolves after the loop. Only an invalid
-  /// header rejects; a failed save does not (see applySettings).
   func updateHeaders(_ patch: [String: Any], resolve: @escaping () -> Void,
                      reject: @escaping (String, String) -> Void) {
     queue.async {
@@ -368,12 +261,11 @@ final class QueueCoordinator {
         return
       }
       var next = self.settings
-      next.headerGeneration += 1 // init raised it above every saved tag
+      next.headerGeneration += 1
       self.applySettings(next)
       for e in self.index.entries() where !e.legacy {
         var n = e
         n.headers = HeaderMerge.merge(e.headers, headers)
-        // A part's own header of the same name would win over the entry's.
         for i in n.parts.indices {
           n.parts[i].headers = HeaderMerge.replaceExisting(n.parts[i].headers, headers)
         }
@@ -392,9 +284,6 @@ final class QueueCoordinator {
     }
   }
 
-  /// The app became active. Tasks created from now on are foreground tasks,
-  /// and the background tasks that have not started are replaced after
-  /// replaceDelayMs. A settings save that failed earlier is tried again.
   func appBecameActive() {
     activity.isActive = true
     queue.async {
@@ -403,9 +292,6 @@ final class QueueCoordinator {
     }
   }
 
-  /// Runs replaceBackgroundTasks after replaceDelayMs, while the app is
-  /// active. A later call supersedes an earlier one, so a quick trip to the
-  /// background and back still waits the full delay after the return.
   func scheduleReplace() {
     guard activity.isActive else { return }
     replaceGeneration += 1
@@ -416,31 +302,13 @@ final class QueueCoordinator {
     }
   }
 
-  /// The app is about to leave the foreground. Tasks created from now on are
-  /// background tasks. A settings save that failed earlier is tried again:
-  /// this is the last chance before a relaunch with no JS reads the file.
   func appResignedActive() {
     activity.isActive = false
     queue.async { self.retrySettingsSave() }
   }
 
-  /// Replaces every live task that was created while the app was not active
-  /// and has neither sent a body byte nor had a response. Apple's
-  /// isDiscretionary docs: for a transfer started in the background, the
-  /// system assumes true and ignores the value set. So such a task can wait
-  /// for the system, for example until the device charges. The replacement
-  /// is created now, while the app is active, and keeps what is left of a
-  /// backoff. Tasks from builds without the tag count as background tasks,
-  /// so the first activation after an upgrade replaces them too. Runs
-  /// replaceDelayMs after the app becomes active, and after reconcile while
-  /// it is.
-  ///
-  /// The checks can still miss a body the daemon sent but has not reported.
-  /// Then the request is sent twice. Each copy carries the same X-Request-Id
-  /// for a simple request. Either copy that lands completes the entry.
   func replaceBackgroundTasks() {
     guard ready, activity.isActive else { return }
-    // Parts are replaced per entry, so each entry is saved once.
     var parts: [String: [ChunkedCoordinator.Replaced]] = [:]
     for (key, owner) in liveTasks {
       let meta = taskMap.meta(forKey: key)
@@ -459,9 +327,6 @@ final class QueueCoordinator {
     }
   }
 
-  /// A simple entry's current attempt, sent again from a new task. The
-  /// attempt never sent its body, so it keeps its ordinal and request id.
-  /// An empty body is left alone: 0 bytes sent cannot tell whether it went.
   private func replaceRequestTask(_ id: String, generation: Int, attempt: Int, incarnation: String?,
                                   key: String) {
     guard var e = index.entry(id), !e.legacy, !e.isChunked, e.ownsSimpleTask(incarnation: incarnation),
@@ -475,25 +340,17 @@ final class QueueCoordinator {
     issue(id, delayMs: remaining, replacing: true)
   }
 
-  /// Synchronous: the in-memory index, under its lock. Called from the JS
-  /// thread; never touches this queue or the disk.
   func rows() -> [[String: Any]] {
     index.rows()
   }
 
-  /// Every unacked outcome, oldest first. Each return counts as a delivery.
   func unacknowledgedEvents(resolve: @escaping ([[String: Any]]) -> Void) {
     queue.async {
-      // JS drains after it attaches its listener. From here on, a settle is
-      // emitted live.
       self.sink?.listenerReady()
       resolve(self.unacknowledgedLocked().map(\.bridged))
     }
   }
 
-  /// Removes the outcomes. An acked 'completed' or 'cancelled' of the
-  /// entry's current generation forgets the entry: row and bytes. An 'error'
-  /// keeps both until cancel() or a same-id enqueue. Unknown ids are ignored.
   func ack(_ eventIds: [String], resolve: @escaping () -> Void) {
     queue.async {
       for eventId in eventIds { self.ackLocked(eventId) }
@@ -501,11 +358,6 @@ final class QueueCoordinator {
     }
   }
 
-  // MARK: - Transitions (on `queue`)
-
-  /// Store, then index, then the `state` event. A failed save is logged and
-  /// the index still moves: the in-memory state is what runs, and the next
-  /// save of this entry writes it. Returns whether the save landed.
   @discardableResult
   func commit(_ entry: QueueEntry, emit: Bool = true) -> Bool {
     let (e, saved) = save(entry)
@@ -513,9 +365,6 @@ final class QueueCoordinator {
     return saved
   }
 
-  /// Write-ahead for an attempt. Publishes only when the save landed, so a
-  /// failed save leaves the index at what the disk holds. On false the caller
-  /// creates no task.
   func commitAhead(_ entry: QueueEntry, emit: Bool = true) -> Bool {
     let (e, saved) = save(entry)
     if saved { publish(e, emit: emit) }
@@ -534,25 +383,20 @@ final class QueueCoordinator {
     }
   }
 
-  /// Index, then the `state` event, for an entry already saved.
   func publish(_ entry: QueueEntry, emit: Bool = true) {
     index.upsert(entry)
     guard emit, let row = index.row(entry.id) else { return }
     sink?.emitState(row)
   }
 
-  /// Records why, then cancels every task this process holds for `id`.
   func cancelTasks(_ id: String, purpose: TaskMap.Purpose) {
     cancelTasks(keys: liveTasks.filter { $0.value.id == id }.map { $0.key }, purpose: purpose)
   }
 
-  /// One task, by TaskMap key.
   func cancelTask(_ key: String, purpose: TaskMap.Purpose) {
     cancelTasks(keys: [key], purpose: purpose)
   }
 
-  /// Records why for every task in one TaskMap write, then cancels them.
-  /// Keys this process does not hold are skipped.
   func cancelTasks(keys: [String], purpose: TaskMap.Purpose) {
     let held = keys.compactMap { key in liveTasks[key].map { (key: key, owner: $0) } }
     guard !held.isEmpty else { return }
@@ -571,9 +415,6 @@ final class QueueCoordinator {
     RetryPolicy.resolve([settings.retry, e.retry])
   }
 
-  /// The request for one attempt: the entry's method and headers, part
-  /// headers over them, the staged body's Content-Type when the headers set
-  /// none (a multipart body always uses its own), and a fresh X-Request-Id.
   func buildRequest(_ e: QueueEntry, url: URL, requestId: String,
                     partHeaders: [String: String] = [:]) -> URLRequest {
     var request = URLRequest(url: url)
@@ -588,8 +429,6 @@ final class QueueCoordinator {
     return request
   }
 
-  /// One HTTP attempt that ended with a response or a transport error. A
-  /// cancel of any kind is not an attempt and never gets here.
   func emitAttempt(_ e: QueueEntry, requestId: String?, attempt: Int, completion c: TaskCompletion,
                    partIndex: Int?, accepted: Bool) {
     let url = c.url ?? partIndex.flatMap { e.parts.indices.contains($0) ? e.parts[$0].url : nil }
@@ -600,17 +439,11 @@ final class QueueCoordinator {
       body: c.body, error: c.error, accepted: accepted, at: now())))
   }
 
-  /// Applies `next` in memory, then saves it. The caller's value never
-  /// depends on the disk: a failed save is logged, settings.json stays
-  /// behind, and retrySettingsSave writes it later in this process. A new
-  /// process reads the last value that reached the file.
   func applySettings(_ next: QueueSettings) {
     settings = next
     persistSettings()
   }
 
-  /// Saves `settings` when an earlier save failed. Runs at every settings
-  /// call and when the app becomes or resigns active; no timer.
   func retrySettingsSave() {
     if settingsBehind { persistSettings() }
   }
@@ -620,15 +453,11 @@ final class QueueCoordinator {
       try store.saveSettings(settings)
       settingsBehind = false
     } catch {
-      // Only the first failure in a row, so retries on a full disk do not
-      // repeat it at every activation, as on Android.
       if !settingsBehind { reportSettingsSaveFailure(error) }
       settingsBehind = true
     }
   }
 
-  /// The device log only for now. iOS has no diagnostics list yet; once it
-  /// has one, record this there too, so takeDiagnostics() returns it.
   private func reportSettingsSaveFailure(_ error: Error) {
     NSLog("[RNFileUploader] cannot save the queue settings; this session uses the new value, and the next "
             + "settings call or app activation tries again" + FileIO.cause(error))

@@ -33,7 +33,7 @@ class EventJournalTest {
     val journal = EventJournal(tmp.newFolder())
     assertFalse(journal.isListening())
     assertEquals(0, journal.append(record(id1)).deliveries)
-    assertEquals(listOf(1), journal.drain(listener).map { it.deliveries }) // the drain delivers it
+    assertEquals(listOf(1), journal.drain(listener).map { it.deliveries })
     assertTrue(journal.isListening())
     assertEquals(1, journal.append(record(id2)).deliveries)
   }
@@ -63,7 +63,7 @@ class EventJournalTest {
     val journal = EventJournal(tmp.newFolder())
     val next = Any()
     journal.drain(listener)
-    journal.drain(next) // a reload: the next module drains before the old one is torn down
+    journal.drain(next)
     journal.stopListening(listener)
     assertTrue(journal.isListening())
     journal.stopListening(next)
@@ -76,7 +76,7 @@ class EventJournalTest {
     journal.append(record(id1))
     assertNull(journal.redeliver(id1))
     assertEquals(0, journal.find(id1)!!.deliveries)
-    journal.drain(listener) // 1
+    journal.drain(listener)
     assertEquals(2, journal.redeliver(id1)!!.deliveries)
   }
 
@@ -107,7 +107,6 @@ class EventJournalTest {
   @Test
   fun `a body over 1 MB of UTF-8 is cut on a character and flagged`() {
     val journal = EventJournal(tmp.newFolder())
-    // 2-byte characters, so a char cap would keep 2 MB.
     val big = "\u00e9".repeat(BodyCap.SETTLED_MAX_BYTES)
     journal.append(record(id1).copy(response = EventJournal.Response(200, null, big, false)))
     val read = journal.unacknowledged()[0].response!!
@@ -144,7 +143,7 @@ class EventJournalTest {
 
   @Test
   fun `append throws when it could not write and keeps nothing`() {
-    val journal = EventJournal(tmp.newFile()) // a file where the directory should be
+    val journal = EventJournal(tmp.newFile())
     assertThrows(IOException::class.java) { journal.append(record(id1)) }
     assertEquals(emptyList<EventJournal.SettledRecord>(), journal.unacknowledged())
   }
@@ -162,7 +161,6 @@ class EventJournalTest {
       assertEquals(held, journal.find(id1))
       assertEquals(listOf(id1), journal.forEntry("e1").map { it.eventId })
       assertEquals(1, journal.drain(listener).single().deliveries)
-      // The retry fails while the disk is full, and waits twice as long.
       tasks.removeAt(0).also { (delay, task) -> assertEquals(EventJournal.RETRY_MS, delay); task() }
       assertEquals(EventJournal.RETRY_MS * 2, tasks.single().first)
     } finally {
@@ -224,7 +222,6 @@ class EventJournalTest {
       journal.append(record(id))
       File(dir, "$id.json").setLastModified(1_000L * (i + 1))
     }
-    // The oldest is named by a row; the next oldest goes instead.
     journal.append(record(ids[3])) { setOf(ids[0]) }
     assertEquals(setOf(ids[0], ids[2], ids[3]), journal.unacknowledged().map { it.eventId }.toSet())
   }

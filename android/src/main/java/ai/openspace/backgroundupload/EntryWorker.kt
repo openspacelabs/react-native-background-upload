@@ -11,18 +11,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
-/**
- * The WorkManager shell of one entry's run. The input data holds only the
- * entry id. The worker acquires the per-id gate, then [EntryRun] does the
- * run; this class is its [TransferHost]: OkHttp, the clock, progress, and
- * the notification.
- *
- * [UploadWorker] and [ChunkedUploadWorker] are the two class names
- * WorkManager knows; both run this same code. Every run returns success
- * (see [WorkManagerScheduler] for why), except a store failure before the
- * run could settle, which returns retry. A v9 row, which has no entry id,
- * exits at once in silence.
- */
 open class EntryWorker(protected val context: Context, params: WorkerParameters) :
   CoroutineWorker(context, params) {
 
@@ -52,10 +40,7 @@ open class EntryWorker(protected val context: Context, params: WorkerParameters)
 
   final override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
     val id = inputData.getString(WorkManagerScheduler.ENTRY_ID_KEY) ?: return@withContext Result.success()
-    // A headless run has no module, so it opens the log that its Diag calls write to.
     DiagnosticLog.get(context)
-    // Acquire before the first store read: a cancel-then-enqueue can start
-    // this run while the old one still winds down.
     while (!WorkerGate.tryAcquire(id, this@EntryWorker)) delay(GATE_POLL_MS)
     try {
       EntryRun(id, store, ops, host).run()
@@ -63,8 +48,6 @@ open class EntryWorker(protected val context: Context, params: WorkerParameters)
     } catch (error: CancellationException) {
       throw error
     } catch (error: Throwable) {
-      // A store failure (disk full at start or during an attempt). Nothing
-      // was settled; try the run again later.
       Diag.error("run of '$id' failed before it could settle; retrying", error)
       Result.retry()
     } finally {
@@ -113,14 +96,6 @@ open class EntryWorker(protected val context: Context, params: WorkerParameters)
     override fun stoppedByTimeout() = stopReason == WorkInfo.STOP_REASON_TIMEOUT
   }
 
-  // MARK: - notification
-
-  // v9 rules. A suppressed notification means no foreground mode. A denied
-  // foreground start (API 31+, app in the background: the usual case for a
-  // WorkManager relaunch) is not a failure; the transfer runs without
-  // foreground priority, under JobScheduler's time limit (see
-  // [EntryRun.releaseAfterTimeout]). Any other failure is logged and the run
-  // goes on.
   private suspend fun startForeground() {
     if (!showsNotification) return
     try {

@@ -126,7 +126,6 @@ export type RequestDescriptor = {
    * an absent body. A GET takes no body.
    */
   data?: unknown;
-  /** multipart/form-data body. */
   form?: FormPart[];
   /** Whole file body. Copied. Moved when `parts` is set. */
   file?: string;

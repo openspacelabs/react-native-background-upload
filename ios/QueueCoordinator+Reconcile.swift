@@ -1,18 +1,8 @@
 import Foundation
 
-// Relaunch: matching the daemon's surviving tasks to the stored entries, and
-// the one-time v9 import. Runs at `shared` init: an app launch, a JS reload,
-// or the AppDelegate background wake.
 extension QueueCoordinator {
-  /// How long a running entry with no live task waits for a completion the
-  /// daemon may still replay before it re-issues.
   static let graceMs = 10_000
 
-  /// `completion` runs on the queue once every entry has its tasks again:
-  /// every grace wait has ended and every queued part slice has run. The
-  /// caller holds the background completion handlers until then, so the
-  /// system cannot suspend the app before the refill enqueues new tasks, or
-  /// in the middle of a grace wait.
   func reconcileAll(completion: @escaping () -> Void) {
     queue.async {
       self.transport.allTasks { tasks in
@@ -24,24 +14,16 @@ extension QueueCoordinator {
     }
   }
 
-  /// Runs `block` on the queue once no grace wait is open and no part slice
-  /// is queued. urlSessionDidFinishEvents holds the session's completion
-  /// handler until then: the completions it just delivered may have queued
-  /// part slices.
   func whenIdle(_ block: @escaping () -> Void) {
     queue.async { self.whenIdleLocked(block) }
   }
 
-  /// One open grace wait: the TaskMap keys whose completion may still
-  /// replay, and what to do when the wait ends.
   struct Grace {
     let token: UUID
     var keys: Set<String>
     let resolve: () -> Void
   }
 
-  /// Runs `block` now when no grace wait is open and no part slice is
-  /// queued. Otherwise it runs when the last of them ends.
   func whenIdleLocked(_ block: @escaping () -> Void) {
     if isIdle {
       block()
@@ -50,8 +32,6 @@ extension QueueCoordinator {
     }
   }
 
-  /// No grace wait is open, and no part slice is queued or the background
-  /// wake is short on time. A grace wait is never cut short.
   private var isIdle: Bool {
     graces.isEmpty && (chunked.queuedSlices.isEmpty || wakeIsShort)
   }
@@ -61,8 +41,6 @@ extension QueueCoordinator {
     return remaining < Self.wakeReserveSeconds
   }
 
-  /// Runs the held blocks when nothing holds them any more. Called when a
-  /// grace wait ends and before and after each part slice.
   func releaseIfIdle() {
     guard !afterGrace.isEmpty, isIdle else { return }
     let blocks = afterGrace
@@ -70,9 +48,6 @@ extension QueueCoordinator {
     blocks.forEach { $0() }
   }
 
-  /// Opens a grace wait for `keys`. It ends when the completion of every key
-  /// was handled, or after `graceMs`, whichever comes first. Then `resolve`
-  /// runs. Does nothing when a wait with this name is open.
   func openGrace(_ name: String, keys: Set<String>, resolve: @escaping () -> Void) {
     guard graces[name] == nil else { return }
     let token = UUID()
@@ -80,8 +55,6 @@ extension QueueCoordinator {
     schedule(Self.graceMs) { [weak self] in self?.endGrace(name, token: token) }
   }
 
-  /// A completion was handled for `key`. A wait with no key left ends now,
-  /// so the background completion handler does not wait out the timer.
   func replayHandled(_ key: String) {
     for (name, grace) in graces where grace.keys.contains(key) {
       graces[name]?.keys.remove(key)
@@ -89,9 +62,6 @@ extension QueueCoordinator {
     }
   }
 
-  /// Closes one wait, runs its resolve, and releases the held blocks when no
-  /// wait is open. The token stops the timer of a wait that already ended
-  /// from closing a newer wait with the same name.
   private func endGrace(_ name: String, token: UUID) {
     guard let grace = graces[name], grace.token == token else { return }
     graces[name] = nil
@@ -109,9 +79,6 @@ extension QueueCoordinator {
 
     for task in tasks where task.isLive {
       let meta = taskMap.meta(forKey: task.key)
-      // A task the library replaced or dropped, still live because the
-      // process died before the daemon applied the cancel. Never adopt it:
-      // its replacement, or the re-issue below, drives the entry.
       if meta?.purpose == .superseded {
         task.cancel()
         continue
@@ -128,16 +95,10 @@ extension QueueCoordinator {
         simpleLive.insert(id)
         liveTasks[task.key] = (id, task)
       default:
-        // No v10 owner (a v9 task), an older generation or attempt, an
-        // earlier use of the id, a duplicate, or an entry that must have no
-        // task. Drop its callback.
         taskMap.setPurpose(.superseded, forKey: task.key, id: owner?.id ?? "")
         task.cancel()
       }
     }
-    // A key whose id has no entry belongs to nothing, and a simple key of an
-    // earlier use of the id belongs to nothing now. A live task keeps its key
-    // until its cancel callback, which reads the purpose.
     taskMap.removeAll { key, meta in
       guard !liveKeys.contains(key) else { return false }
       guard let e = index.entry(meta.id) else { return true }
@@ -152,35 +113,19 @@ extension QueueCoordinator {
         withoutTask(e)
       }
     }
-    // A crash between the settings save and the entry saves of a pause or
-    // resume leaves rows that do not match the gates. Match them now.
     applyPauseGates()
-    // A crash between a TaskMap write and resume() leaves a task suspended.
-    // Resume every adopted task still held, after the settles and pauses
-    // above, so a task they stopped sends nothing. resume() on a running
-    // task does nothing.
     for task in tasks where task.isLive && liveTasks[task.key] != nil {
       task.resume()
     }
-    // A launch into the foreground: replace the adopted tasks that were
-    // created in the background, and any this reconcile created before the
-    // app became active.
     scheduleReplace()
   }
 
-  /// A queued or running entry with no live task. Either the daemon finished
-  /// the task while we were dead and will replay its completion now, or the
-  /// task never reached the daemon (a crash between the save and resume), or
-  /// it was lost. The TaskMap tells them apart: its key goes when a
-  /// completion is handled.
   private func withoutTask(_ e: QueueEntry) {
     let pending = taskMap.keys(where: {
       $0.id == e.id && e.ownsSimpleTask(incarnation: $0.incarnation)
         && $0.generation == e.generation && $0.attempt == e.attempts
     })
     guard !pending.isEmpty else {
-      // No task was ever made for a waiting attempt: it never ran, so it
-      // keeps its ordinal and request id.
       reissue(e, advanceAttempt: false)
       return
     }
@@ -188,18 +133,13 @@ extension QueueCoordinator {
       guard let self, let current = self.index.entry(e.id), current.state == e.state,
             current.generation == e.generation, current.attempts == e.attempts,
             !self.liveTasks.values.contains(where: { $0.id == e.id }) else { return }
-      // No replay moved the entry: the task is lost. Its key would send
-      // every later launch through this wait again.
       self.taskMap.removeAll { _, m in
         m.id == e.id && m.generation == e.generation && m.attempt == e.attempts
       }
-      // It may have run, so the next attempt gets a new ordinal: a late
-      // replay of this one is then dropped as stale.
       self.reissue(current, advanceAttempt: true)
     }
   }
 
-  /// Issues again, keeping what is left of a wait.
   private func reissue(_ e: QueueEntry, advanceAttempt: Bool) {
     var n = e
     n.state = .queued
@@ -208,11 +148,6 @@ extension QueueCoordinator {
     issue(n.id, delayMs: remaining, advanceAttempt: advanceAttempt)
   }
 
-  /// First v10 launch, from init: disk only, before any session exists.
-  /// Each v9 journal entry becomes a legacy row; nothing is emitted. v9
-  /// manifests with no journal entry stay dormant. v9 task metadata is
-  /// dropped; reconcile cancels the v9 tasks. The marker is written last, so
-  /// a crash mid-import runs it again.
   func importLegacyIfNeeded() {
     guard !store.isImported() else { return }
     let events = journal.legacyEvents()

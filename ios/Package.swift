@@ -1,9 +1,4 @@
 // swift-tools-version:5.9
-// Host-side unit tests for the pure half of the iOS module: `cd ios && swift test`.
-// The CocoaPods build ignores this file (see exclude_files in the podspec).
-// RNBackgroundUpload.swift and the .mm import React and UIKit, so they are
-// not part of this package. Neither is the Obj-C exception helper that
-// RNBackgroundUpload.swift calls; the tests fake the transport instead.
 import PackageDescription
 
 let package = Package(

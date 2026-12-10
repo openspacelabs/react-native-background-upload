@@ -1,9 +1,6 @@
 import XCTest
 @testable import RNBGUCore
 
-/// No retry starts sooner than RetryClassifier.minBackoffMs (1 s) after the
-/// failure, whatever `retry.backoff` says. A baseMs or maxMs of 0, NaN or
-/// an infinity must neither remove the wait nor trap.
 final class CoordinatorMinimumBackoffTests: XCTestCase {
   private var h: Harness!
 
@@ -16,10 +13,6 @@ final class CoordinatorMinimumBackoffTests: XCTestCase {
     try? FileManager.default.removeItem(at: h.root)
   }
 
-  /// The backoff overrides each test runs with. A request's own `retry`
-  /// is saved in its entry, and JSON has no NaN or infinity: such a
-  /// request cannot be saved. So those values come from configure(), which
-  /// applies them in memory even when settings.json cannot hold them.
   private let policies: [(name: String, backoff: [String: Any], configure: Bool)] = [
     ("zero", ["baseMs": 0, "maxMs": 0], false),
     ("negative", ["baseMs": -5, "maxMs": -5], false),
@@ -29,7 +22,6 @@ final class CoordinatorMinimumBackoffTests: XCTestCase {
     ("infinite", ["baseMs": Double.infinity, "maxMs": Double.infinity], true),
   ]
 
-  /// Applies the policy and returns the descriptor fields that carry it.
   private func apply(_ backoff: [String: Any], configure: Bool) -> [String: Any] {
     let retry: [String: Any] = ["retry": ["backoff": backoff]]
     h.coordinator.configure(configure ? retry : [:])
@@ -42,7 +34,6 @@ final class CoordinatorMinimumBackoffTests: XCTestCase {
     return try XCTUnwrap(h.transport.live.first, file: file, line: line)
   }
 
-  /// Nothing is sent for 999 ms, then the retry is sent (or begins).
   private func assertNoTaskForOneSecond(_ name: String, expected: Int = 1,
                                         file: StaticString = #filePath, line: UInt = #line) {
     XCTAssertTrue(h.transport.live.isEmpty, "\(name): no task at once", file: file, line: line)
@@ -72,7 +63,6 @@ final class CoordinatorMinimumBackoffTests: XCTestCase {
                    "a normal policy is unchanged")
   }
 
-  /// scheduleRetry: a transient result of a simple request.
   func testASimpleRetryWaitsAtLeastOneSecond() throws {
     for (name, backoff, configure) in policies {
       let extra = apply(backoff, configure: configure)
@@ -86,22 +76,18 @@ final class CoordinatorMinimumBackoffTests: XCTestCase {
     }
   }
 
-  /// scheduleRetry's floor: a delayed task that ended before its own begin
-  /// date waits in memory, with no task, for at least one second.
   func testAFailureBeforeTheBeginDateWaitsAtLeastOneSecond() throws {
     for (name, backoff, configure) in policies {
       let extra = apply(backoff, configure: configure)
       _ = try h.enqueue(h.dataRaw(id: name, extra: extra)).get()
       h.complete(try onlyTask(), status: 503)
-      h.complete(try onlyTask(), status: 503) // before its begin date
+      h.complete(try onlyTask(), status: 503)
       XCTAssertEqual(h.entry(name)?.attempts, 2, name)
       assertNoTaskForOneSecond(name)
       _ = h.cancel(name)
     }
   }
 
-  /// deferIssue: the attempt could not be saved. The issue waits at least
-  /// one second before it tries again.
   func testAFailedAttemptSaveWaitsAtLeastOneSecond() throws {
     for (name, backoff, configure) in policies {
       let extra = apply(backoff, configure: configure)
@@ -118,7 +104,6 @@ final class CoordinatorMinimumBackoffTests: XCTestCase {
     }
   }
 
-  /// retryPart: a transient result of a chunked part.
   func testAPartRetryWaitsAtLeastOneSecond() throws {
     for (name, backoff, configure) in policies {
       let extra = apply(backoff, configure: configure)
@@ -132,8 +117,6 @@ final class CoordinatorMinimumBackoffTests: XCTestCase {
     }
   }
 
-  /// refillLater: the part attempts could not be saved. The refill waits at
-  /// least one second before it tries again.
   func testAFailedPartSaveWaitsAtLeastOneSecond() throws {
     for (name, backoff, configure) in policies {
       let extra = apply(backoff, configure: configure)

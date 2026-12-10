@@ -1,10 +1,6 @@
 import XCTest
 @testable import RNBGUCore
 
-/// An app can use one request id again for the same object. Each use is a
-/// new entry: it starts again at generation 1 and attempt 1. A task result,
-/// cancel callback, progress event or relaunch match that comes from an
-/// earlier use of the id must never change a later use.
 final class CoordinatorPerUseTests: XCTestCase {
   private var h: Harness!
 
@@ -20,10 +16,6 @@ final class CoordinatorPerUseTests: XCTestCase {
     FakeTask(key: task.key, description: task.taskDescription, request: task.request)
   }
 
-  /// Use 1's attempt 1 (`original`) finished while the app was dead and its
-  /// callback is late. The relaunch wait ends, attempt 2 (B) completes use 1,
-  /// the outcome is acked, and the id is used again with another body. Use
-  /// 2 runs its attempt 1 (`c`).
   private func secondUseAfterALateWait() throws -> (fresh: Harness, original: FakeTask, c: FakeTask) {
     h.boot()
     _ = try h.enqueue(h.dataRaw(id: "a")).get()
@@ -42,7 +34,6 @@ final class CoordinatorPerUseTests: XCTestCase {
     return (fresh, original, c)
   }
 
-  /// Use 2 is untouched: still running its own attempt 1, with no event.
   private func assertTheSecondUseIsUntouched(
     _ fresh: Harness, c: FakeTask, settledBefore: Int, attemptsBefore: Int, createdBefore: Int,
     file: StaticString = #filePath, line: UInt = #line) {
@@ -53,7 +44,6 @@ final class CoordinatorPerUseTests: XCTestCase {
     XCTAssertEqual(fresh.transport.created.count, createdBefore, "no retry", file: file, line: line)
     XCTAssertEqual(fresh.sink.attempts.count, attemptsBefore, "no attempt event", file: file, line: line)
     XCTAssertEqual(fresh.sink.settled.count, settledBefore, "no outcome", file: file, line: line)
-    // Use 2's own result still settles it.
     fresh.complete(c, status: 201, body: "USE-2")
     XCTAssertEqual(fresh.entry("a")?.state, .completed, file: file, line: line)
     XCTAssertEqual((fresh.sink.settled.last?["response"] as? [String: Any])?["body"] as? String, "USE-2",
@@ -71,8 +61,6 @@ final class CoordinatorPerUseTests: XCTestCase {
                                   createdBefore: created, file: file, line: line)
   }
 
-  // MARK: - A late result of an earlier use
-
   func testALate500FromAnEarlierUseIsNotAFailedAttemptOfTheNextUse() throws {
     try assertALateResultOfTheFirstUseLeavesTheSecondAlone(status: 500)
   }
@@ -85,10 +73,6 @@ final class CoordinatorPerUseTests: XCTestCase {
     try assertALateResultOfTheFirstUseLeavesTheSecondAlone(status: 400)
   }
 
-  /// The task-map key of use 1's attempt 1 is still there: the app cancelled
-  /// use 1 during the relaunch wait, which leaves the key as it was. Use 2
-  /// is on attempt 1, so the key and the description both match it by id,
-  /// generation and attempt.
   func testALate2xxFromAnEarlierUseWithItsKeyStillThereDoesNotCompleteTheNextUse() throws {
     h.boot()
     _ = try h.enqueue(h.dataRaw(id: "a")).get()
@@ -107,8 +91,6 @@ final class CoordinatorPerUseTests: XCTestCase {
     assertTheSecondUseIsUntouched(fresh, c: c, settledBefore: settled, attemptsBefore: attempts, createdBefore: 1)
   }
 
-  /// cancel(id) cancels use 1's running task, but the task had already
-  /// landed. Its 2xx comes after the ack and after use 2 started.
   func testATaskStoppedByCancelThatLandsInALaterUseIsDropped() throws {
     h.boot()
     _ = try h.enqueue(h.dataRaw(id: "a")).get()
@@ -125,10 +107,6 @@ final class CoordinatorPerUseTests: XCTestCase {
     assertTheSecondUseIsUntouched(h, c: c, settledBefore: settled, attemptsBefore: attempts, createdBefore: 2)
   }
 
-  // MARK: - Cancel callback, begin, progress and relaunch
-
-  /// Use 1 was cancelled and acked, use 2 started. Use 1's task-map key is
-  /// gone (as after a lost write), so only the description names the task.
   private func secondUseWithAnUnkeyedFirstTask() throws -> (first: FakeTask, c: FakeTask) {
     h.boot()
     _ = try h.enqueue(h.dataRaw(id: "a")).get()
@@ -141,8 +119,6 @@ final class CoordinatorPerUseTests: XCTestCase {
     return (replay(first), c)
   }
 
-  /// A cancel callback with no key reads as a cancel the system made, which
-  /// retries. From an earlier use it must not retry the next use.
   func testALateCancelOfAnEarlierUseDoesNotRetryTheNextUse() throws {
     let (first, c) = try secondUseWithAnUnkeyedFirstTask()
     let settled = h.sink.settled.count
@@ -160,8 +136,6 @@ final class CoordinatorPerUseTests: XCTestCase {
     XCTAssertEqual(h.entry("a")?.state, .running)
   }
 
-  /// Before the first reconcile no task is held, so the progress guard can
-  /// only use the task's own identity.
   func testProgressOfAnEarlierUseBeforeReconcileIsDropped() throws {
     let (first, _) = try secondUseWithAnUnkeyedFirstTask()
     h.relaunch()
@@ -172,8 +146,6 @@ final class CoordinatorPerUseTests: XCTestCase {
     XCTAssertEqual(h.entry("a")?.bytesSent, 0)
   }
 
-  /// Both tasks are live at the next launch, the old one listed first. The
-  /// old one must not be adopted in place of use 2's own task.
   func testReconcileAdoptsTheTaskOfTheCurrentUseNotAnEarlierOne() throws {
     let (first, c) = try secondUseWithAnUnkeyedFirstTask()
     let current = replay(c)
@@ -187,11 +159,6 @@ final class CoordinatorPerUseTests: XCTestCase {
     XCTAssertEqual(next.entry("a")?.state, .completed)
   }
 
-  /// cancel(id) marked use 1's task superseded, and its cancel callback
-  /// never came: the process died first, and the daemon did not replay it.
-  /// Use 2 is on generation 1, attempt 1 too, and its own task finished
-  /// while the app was dead. Its replay must end the relaunch wait at once:
-  /// the old key holds nothing.
   func testAKeyOfAnEarlierUseDoesNotHoldTheNextUsesRelaunchWait() throws {
     h.boot()
     _ = try h.enqueue(h.dataRaw(id: "a")).get()
@@ -214,9 +181,6 @@ final class CoordinatorPerUseTests: XCTestCase {
     XCTAssertTrue(next.transport.created.isEmpty)
   }
 
-  /// As above, but the process died before the daemon applied the cancel,
-  /// so use 1's task is still live at the next launch. It owes a cancel
-  /// callback; the wait for use 2's replay must not wait for it.
   func testALiveTaskOfAnEarlierUseDoesNotHoldTheNextUsesRelaunchWait() throws {
     h.boot()
     _ = try h.enqueue(h.dataRaw(id: "a")).get()
@@ -242,17 +206,10 @@ final class CoordinatorPerUseTests: XCTestCase {
     XCTAssertTrue(next.transport.created.isEmpty)
   }
 
-  // MARK: - Tasks and files from 11.3.0 and earlier
-
-  /// What 11.3.0 wrote for a simple attempt: a description and a key with no
-  /// incarnation, and an entry.json with no tasksCarryIncarnation. Literal,
-  /// so a change to the encoder cannot change the fixture with it.
   private static func description113(id: String, generation: Int, attempt: Int) -> String {
     #"rnbgu-req:{"id":"\#(id)","gen":\#(generation),"att":\#(attempt)}"#
   }
 
-  /// Enqueues "a" and rewrites its entry, its task and its key as 11.3.0
-  /// wrote them. Returns the task as the daemon holds it after the upgrade.
   private func entryAndTaskFrom113() throws -> FakeTask {
     h.boot()
     _ = try h.enqueue(h.dataRaw(id: "a")).get()
@@ -283,8 +240,6 @@ final class CoordinatorPerUseTests: XCTestCase {
     XCTAssertEqual((next.sink.settled.last?["response"] as? [String: Any])?["body"] as? String, "FROM-113")
   }
 
-  /// The 11.3.0 task finished while the app was dead, and its callback
-  /// replays inside the relaunch wait after the upgrade.
   func testATaskFrom113ThatFinishesAfterTheUpgradeCompletesItsEntry() throws {
     let old = try entryAndTaskFrom113()
     let next = Harness(root: h.root)
@@ -299,9 +254,6 @@ final class CoordinatorPerUseTests: XCTestCase {
     XCTAssertTrue(next.transport.created.isEmpty)
   }
 
-  /// A failure of an 11.3.0 task still counts for its entry. The retry is a
-  /// tagged task, and it drives the entry that 11.3.0 created: it begins,
-  /// and its 2xx completes the entry.
   func testAFailureOfATaskFrom113StillRetriesItsEntry() throws {
     let old = try entryAndTaskFrom113()
     let next = Harness(root: h.root)
@@ -323,10 +275,6 @@ final class CoordinatorPerUseTests: XCTestCase {
     XCTAssertEqual(next.sink.settled.count, 1)
   }
 
-  /// After the upgrade the 11.3.0 entry completes and is acked, and the id
-  /// is used again. Another task from 11.3.0 then reports a 2xx. It has no
-  /// incarnation, and the new use was created by this build, so it is from
-  /// an earlier use.
   func testATaskFrom113ThatReportsAfterTheIdIsUsedAgainIsDropped() throws {
     let old = try entryAndTaskFrom113()
     let next = Harness(root: h.root)
@@ -347,15 +295,12 @@ final class CoordinatorPerUseTests: XCTestCase {
                                                 description: Self.description113(id: "a", generation: 1, attempt: 1)))
   }
 
-  /// The 11.3.0 RequestRef, exactly as released.
   private struct RequestRef113: Decodable {
     let id: String
     let gen: Int
     let att: Int
   }
 
-  /// The stored fields of the 11.3.0 QueueEntry, exactly as released, with
-  /// its synthesized decoder.
   struct Entry113: Decodable {
     let id: String
     var key: String
@@ -392,7 +337,6 @@ final class CoordinatorPerUseTests: XCTestCase {
     var updatedAt: Double
   }
 
-  /// A downgrade to 11.3.0 reads what this build wrote.
   func testAnOlderBuildReadsTheNewDescriptionEntryAndKey() throws {
     h.boot()
     _ = try h.enqueue(h.dataRaw(id: "a")).get()
@@ -411,9 +355,6 @@ final class CoordinatorPerUseTests: XCTestCase {
     XCTAssertEqual(old.incarnation, entry.incarnation)
     XCTAssertEqual(old.attempts, 1)
     XCTAssertEqual(old.expiresAt, 8_640_000_000_000_000, "a time 11.3.0 never reaches")
-    // The key adds no field: an 11.3.0 key of a part already had
-    // `incarnation`, and 11.3.0 resolves a key with no partIndex as a
-    // simple attempt whatever its incarnation.
     let reread = TaskMap(fileURL: h.map.fileURL)
     XCTAssertEqual(reread.meta(forKey: task.key)?.incarnation, entry.incarnation)
     XCTAssertNil(reread.meta(forKey: task.key)?.partIndex)

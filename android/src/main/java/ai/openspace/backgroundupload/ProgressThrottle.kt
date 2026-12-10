@@ -1,11 +1,5 @@
 package ai.openspace.backgroundupload
 
-/**
- * Limits progress events per id: at most one per second while the app is in
- * the foreground, one per 10 minutes in the background. A value held back is
- * kept as pending; [flush] sends it (the trailing edge on settle, park,
- * release, and stop).
- */
 class ProgressThrottle(
   private val clock: () -> Long = System::currentTimeMillis,
   private val emit: (id: String, sent: Long, total: Long) -> Unit,
@@ -37,7 +31,6 @@ class ProgressThrottle(
     if (send) emit(id, sent, total)
   }
 
-  /** Sends the held-back value once, if there is one. */
   fun flush(id: String) {
     val pending = synchronized(slots) {
       val slot = slots[id] ?: return

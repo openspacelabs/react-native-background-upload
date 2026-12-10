@@ -25,7 +25,7 @@ final class QueueStoreTests: XCTestCase {
   }
 
   func testSaveLoadRoundTrip() throws {
-    let e = entry("a/b:c") // a hostile id
+    let e = entry("a/b:c")
     try store.save(e)
     XCTAssertEqual(store.load("a/b:c"), e)
     XCTAssertEqual(store.all(), [e])
@@ -38,7 +38,6 @@ final class QueueStoreTests: XCTestCase {
     e.transientHitsByRule = ["404": 2, "400|Bad Request": 1]
     try store.save(e)
     XCTAssertEqual(QueueStore(root: root).load("hits"), e)
-    // An entry.json written by 11.1.0 has no transientHitsByRule key.
     var json = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(e)) as? [String: Any])
     json["transientHitsByRule"] = nil
     var retry = try XCTUnwrap(json["retry"] as? [String: Any])
@@ -80,7 +79,6 @@ final class QueueStoreTests: XCTestCase {
   }
 
   func testAnOlderSettingsFileDecodesWithNoTransientRules() throws {
-    // settings.json as 11.0.2 wrote it: the retry override has no transient key.
     let text = #"{"wifiOnly":true,"paused":false,"pausedKeys":[],"headerGeneration":2,"retry":{"baseMs":5,"exempt":[404]}}"#
     try text.data(using: .utf8)!.write(to: root.appendingPathComponent("settings.json"))
     let s = QueueStore(root: root).loadSettings()
@@ -99,12 +97,11 @@ final class QueueStoreTests: XCTestCase {
     XCTAssertNil(store.load("tmponly"), "a .tmp with no entry.json reads as absent")
   }
 
-  // Crash mid-write: a half-written tmp next to a valid entry.
   func testCrashMidWriteKeepsTheLastGoodEntry() throws {
     let good = entry("x")
     try store.save(good)
     let tmp = store.fileURL("x", QueueStore.entryName + ".tmp")
-    writeFile(tmp, #"{"id":"x","key":"#) // truncated JSON
+    writeFile(tmp, #"{"id":"x","key":"#)
     XCTAssertEqual(store.load("x"), good, "load never reads the tmp")
     var next = good
     next.state = .running
@@ -161,12 +158,10 @@ final class QueueStoreTests: XCTestCase {
     XCTAssertEqual(FileIO.size(url), 20)
     let bytes = try Data(contentsOf: url)
     XCTAssertEqual(bytes.first, UInt8(10 % 251))
-    // Reuse by identity: the same call returns the same file untouched.
     let mtime = try FileManager.default.attributesOfItem(atPath: url.path)[.modificationDate] as? Date
     let again = try store.writePartFile(id: "p", blob: "blob", index: 1, start: 10, end: 30, incarnation: "i1")
     XCTAssertEqual(again, url)
     XCTAssertEqual(try FileManager.default.attributesOfItem(atPath: url.path)[.modificationDate] as? Date, mtime)
-    // Another incarnation sweeps the stale file of the same index.
     let other = try store.writePartFile(id: "p", blob: "blob", index: 1, start: 10, end: 30, incarnation: "i2")
     XCTAssertFalse(FileIO.exists(url))
     XCTAssertTrue(FileIO.exists(other))
@@ -194,7 +189,6 @@ final class QueueStoreTests: XCTestCase {
   }
 
   func testV9ManifestFileDecodes() {
-    // The exact shape a v9 build wrote (stalled, rejections, accepted flags).
     let json = """
     {"id":"cap","parts":[{"url":"https://s3.test/1","headers":{"Content-Range":"0-4/10"},"start":0,"end":5,\
     "accepted":true,"rejections":2},{"url":"https://s3.test/2","headers":{},"start":5,"end":10,"accepted":false}],\
@@ -209,7 +203,6 @@ final class QueueStoreTests: XCTestCase {
   }
 
   func testEntrySavedWithQueueAllPartsStillLoads() throws {
-    // 10.1.0 saved ios.queueAllParts with the entry. The field is gone.
     var json = try XCTUnwrap(try JSONSerialization.jsonObject(with: QueueStore.encode(entry("old"))) as? [String: Any])
     json["queueAllParts"] = true
     let back = try JSONDecoder().decode(QueueEntry.self, from: JSONSerialization.data(withJSONObject: json))

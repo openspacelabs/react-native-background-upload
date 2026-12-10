@@ -9,7 +9,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class BodyCapTest {
-  /** A source that counts the bytes read from it. */
   private class Counting(bytes: ByteArray) : ForwardingSource(Buffer().write(bytes)) {
     var read = 0L
     override fun read(sink: Buffer, byteCount: Long): Long =
@@ -39,13 +38,12 @@ class BodyCapTest {
     val capped = BodyCap.read(s, 1_000)
     assertTrue(capped.truncated)
     assertEquals(1_000, capped.text.length)
-    // okio reads in 8 KB segments; nowhere near the 5 MB body.
     assertTrue("read ${counting.read}", counting.read < 64 * 1024)
   }
 
   @Test
   fun `a cut inside a UTF-8 character backs off to the last whole one`() {
-    val euros = "€".repeat(4).toByteArray(Charsets.UTF_8) // 12 bytes
+    val euros = "€".repeat(4).toByteArray(Charsets.UTF_8)
     val (_, s) = source(euros)
     val capped = BodyCap.read(s, 10)
     assertEquals("€".repeat(3), capped.text)
@@ -57,13 +55,12 @@ class BodyCapTest {
     assertEquals("ab" to false, BodyCap.cap("ab", 2))
     assertEquals("é" to true, BodyCap.cap("éé", 3))
     assertEquals(null to false, BodyCap.cap(null, 3))
-    // A 4-byte character (an emoji) is never split.
     assertEquals("a" to true, BodyCap.cap("a😀", 4))
   }
 
   @Test
   fun `bytes that are not UTF-8 are cut at the cap`() {
-    val bad = ByteArray(8) { 0x80.toByte() } // continuation bytes only
+    val bad = ByteArray(8) { 0x80.toByte() }
     assertEquals(5, BodyCap.utf8Boundary(bad, 5))
     assertEquals(3, BodyCap.utf8Boundary("abc".toByteArray(), 5))
   }

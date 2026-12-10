@@ -17,8 +17,6 @@ class StorageCauseTest {
 
   @Test
   fun `suffix names the errno when the cause chain holds an ErrnoException`() {
-    // On the JVM the android.jar stub leaves errno at 0 and cannot name it, so
-    // the test names it. On a device the default reads errno and OsConstants.
     StorageCause.errnoNameOf = { if (it is ErrnoException) "EACCES" else null }
     val e = IOException("could not create /q", ErrnoException("mkdir", 13))
     assertEquals(" (cause: java.io.IOException; errno EACCES)", StorageCause.suffix(e, withMessage = false))

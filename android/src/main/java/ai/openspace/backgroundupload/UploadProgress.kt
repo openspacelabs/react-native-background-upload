@@ -3,7 +3,6 @@ package ai.openspace.backgroundupload
 import android.os.Handler
 import android.os.Looper
 
-// Stores and aggregates total progress from all workers
 object UploadProgress {
   private data class Progress(
     var bytesUploaded: Long,
@@ -32,9 +31,6 @@ object UploadProgress {
   fun complete(uploadId: String) {
     map[uploadId]?.complete()
 
-    // Attempt to clear in 2 seconds. This is the simplest way to let the
-    // last worker reset the overall progress.
-    // Clearing progress ensures the notification starts at 0% next time.
     Handler(Looper.getMainLooper()).postDelayed({ clearIfCompleted() }, 2000)
   }
 

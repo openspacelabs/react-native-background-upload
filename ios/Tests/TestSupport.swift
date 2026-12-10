@@ -2,7 +2,6 @@ import Foundation
 import XCTest
 @testable import RNBGUCore
 
-/// A fresh directory per test, removed afterwards.
 func makeTempDir(_ name: String = #function) -> URL {
   let dir = FileManager.default.temporaryDirectory
     .appendingPathComponent("rnbgu-tests", isDirectory: true)
@@ -11,21 +10,15 @@ func makeTempDir(_ name: String = #function) -> URL {
   return dir
 }
 
-/// Makes a directory read-only (writes into it fail) or writable again.
-/// Tests restore it before tearDown deletes the tree.
 func setReadOnly(_ dir: URL, _ readOnly: Bool) {
   try! FileManager.default.setAttributes([.posixPermissions: readOnly ? 0o555 : 0o755], ofItemAtPath: dir.path)
 }
 
-/// JSON text as JS JSON.stringify sends it (keys sorted, for stable tests).
 func jsonText(_ value: Any) -> String {
   String(data: try! JSONSerialization.data(withJSONObject: value, options: [.fragmentsAllowed, .sortedKeys]),
          encoding: .utf8)!
 }
 
-/// Journal files exactly as a v9 build wrote them (JSONEncoder of the v9
-/// JournaledEvent: nil fields omitted), one per kind. Literal, so a change to
-/// JournaledEventV9 cannot change the fixture with it.
 enum V9Journal {
   static func completed(eventId: String, id: String, timestamp: Int) -> String {
     #"{"eventId":"\#(eventId)","id":"\#(id)","type":"completed","timestamp":\#(timestamp),"#
@@ -94,20 +87,13 @@ final class FakeTask: UploadTask {
 }
 
 final class FakeTransport: Transport {
-  /// Tasks the daemon held before this process started.
   var daemonTasks: [FakeTask] = []
   private(set) var created: [FakeTask] = []
-  /// Static: task keys stay unique across a relaunch, as session task ids do.
   private static var next = 1
-  /// When set, allTasks holds its answer until `releaseAllTasks()`, so a
-  /// completion can land before reconcile.
   var deferAllTasks = false
   private var pendingAllTasks: (() -> Void)?
 
-  /// When set, upload calls it and throws what it returns: the session could
-  /// not open the file. It may delete the file first, to race the check.
   var failUpload: ((URL) -> Error?)?
-  /// Called as each created task resumes.
   var onResume: ((FakeTask) -> Void)?
 
   func upload(_ request: URLRequest, fromFile file: URL, wifiOnly: Bool, description: String,
@@ -145,7 +131,6 @@ final class FakeSink: EventSink {
   func emitProgress(_ body: [String: Any]) { progress.append(body) }
   func emitAttempt(_ body: [String: Any]) { attempts.append(body) }
   func emitSettled(_ body: [String: Any]) { settled.append(body) }
-  /// A JS listener is attached. A test sets it false for a headless run.
   var listening = true
   func canDeliver() -> Bool { listening }
   func listenerReady() { listening = true }
@@ -153,7 +138,6 @@ final class FakeSink: EventSink {
   var stateNames: [String] { states.compactMap { $0["state"] as? String } }
 }
 
-/// A coordinator over temp stores and fakes. Time and timers are manual.
 final class Harness {
   let root: URL
   let store: QueueStore
@@ -165,14 +149,9 @@ final class Harness {
   var timers: [(delayMs: Int, block: () -> Void)] = []
   private(set) var coordinator: QueueCoordinator!
   let queue = DispatchQueue(label: "test.queue")
-  /// The part-slice budget in bytes. Set it small to build a plan in many
-  /// slices. Kept across relaunch().
   var sliceBytes: Int64? {
     didSet { applySliceHooks() }
   }
-  /// When true, each queued part slice is held here instead of going on the
-  /// queue. Dropping them models a crash between slices. Kept across
-  /// relaunch().
   var holdSlices = false {
     didSet { applySliceHooks() }
   }
@@ -186,7 +165,6 @@ final class Harness {
     relaunch()
   }
 
-  /// A new process over the same disk: the index reloads from the store.
   func relaunch(daemonTasks: [FakeTask] = []) {
     transport.daemonTasks = daemonTasks
     timers = []
@@ -204,7 +182,6 @@ final class Harness {
     coordinator.chunked.dispatchSlice = holdSlices ? { [unowned self] in self.heldSlices.append($0) } : nil
   }
 
-  /// Runs the oldest held slice on the queue. Returns false when none is held.
   @discardableResult
   func runHeldSlice() -> Bool {
     guard !heldSlices.isEmpty else { return false }
@@ -213,13 +190,10 @@ final class Harness {
     return true
   }
 
-  /// Runs held slices until no slice is held.
   func runHeldSlices() {
     while runHeldSlice() {}
   }
 
-  /// Puts the held slices on the queue, in order, without running them.
-  /// The slices they queue are held again.
   func requeueHeldSlices() {
     let blocks = heldSlices
     heldSlices = []
@@ -228,7 +202,6 @@ final class Harness {
 
   var map: TaskMap { coordinator.taskMap }
 
-  /// Runs the relaunch reconcile to completion.
   func boot() {
     coordinator.reconcileAll {}
     drain()
@@ -237,12 +210,10 @@ final class Harness {
 
   func drain() { queue.sync {} }
 
-  /// Drains until no part slice is queued: every part build has finished.
   func drainAll() {
     repeat { drain() } while queue.sync { !coordinator.chunked.queuedSlices.isEmpty }
   }
 
-  /// Fires every timer that is due within `ms` (advancing the clock).
   func advance(_ ms: Double) {
     clock += ms
     let due = timers
@@ -261,7 +232,6 @@ final class Harness {
     return result!
   }
 
-  /// Returns the rejection, or nil when cancel resolved.
   @discardableResult
   func cancel(_ id: String) -> EnqueueError? {
     var rejected: EnqueueError?
@@ -275,7 +245,6 @@ final class Harness {
     drain()
   }
 
-  /// No keys: the whole queue. `keys`: those definition keys.
   func pause(keys: [String]? = nil) {
     coordinator.pause(keys.map { ["keys": $0] } ?? [:], resolve: {},
                       reject: { _, _ in XCTFail("pause rejected") })
@@ -293,13 +262,11 @@ final class Harness {
     drain()
   }
 
-  /// The app becomes active, as on didBecomeActive.
   func becomeActive() {
     coordinator.appBecameActive()
     drain()
   }
 
-  /// The app resigns active, as on willResignActive.
   func resignActive() {
     coordinator.appResignedActive()
   }
@@ -309,7 +276,6 @@ final class Harness {
     drain()
   }
 
-  /// What takeDiagnostics() resolves. Waits for the boot count, as JS does.
   func takeDiagnostics() -> [[String: Any]] {
     let done = DispatchSemaphore(value: 0)
     var out: [[String: Any]] = []
@@ -328,7 +294,6 @@ final class Harness {
     return out
   }
 
-  /// Delivers a completion for `task`, as didCompleteWithError would.
   func complete(_ task: FakeTask, status: Int? = 200, body: String = "", headers: [String: String] = [:],
                 error: NSError? = nil) {
     task.isLive = false
@@ -338,16 +303,12 @@ final class Harness {
       bodyTruncated: false, error: error, bytesSent: task.bytesSent))
   }
 
-  /// Delivers the NSURLErrorCancelled callback of a task the test cancelled.
   func deliverCancel(_ task: FakeTask) {
     complete(task, error: NSError(domain: NSURLErrorDomain, code: NSURLErrorCancelled))
   }
 
   func entry(_ id: String) -> QueueEntry? { coordinator.index.entry(id) }
 
-  /// Writes `expiresAt` into the stored and indexed entry, as an earlier
-  /// version would have stored it. Native never writes such a value now: a
-  /// new or re-queued entry stores QueueEntry.noDeadline.
   func storeExpiresAt(_ id: String, _ value: Double) {
     queue.sync {
       guard var e = coordinator.index.entry(id) else { return XCTFail("no entry \(id)") }
@@ -358,14 +319,10 @@ final class Harness {
   }
   func row(_ id: String) -> [String: Any]? { coordinator.rows().first { $0["id"] as? String == id } }
 
-  // MARK: - Builders
-
-  /// No expiresAt unless the test sets one: native ignores it.
   func raw(id: String, key: String = "k", vars: Any = ["n": 1], descriptor: [String: Any]) -> [String: Any] {
     ["id": id, "key": key, "varsJson": jsonText(vars), "descriptor": descriptor]
   }
 
-  /// `data` crosses as its JSON text, as the JS layer sends it.
   func dataRaw(id: String, key: String = "k", data: Any = ["x": 1], url: String = "https://api.test/x",
                headers: [String: Any] = [:], extra: [String: Any] = [:]) -> [String: Any] {
     var d: [String: Any] = ["url": url, "dataJson": jsonText(data), "headers": headers]
@@ -373,8 +330,6 @@ final class Harness {
     return raw(id: id, key: key, descriptor: d)
   }
 
-  /// A chunked descriptor over a fresh source file of `size` bytes cut into
-  /// `parts` equal parts.
   func chunkedRaw(id: String, key: String = "k", size: Int = 30, parts: Int = 3, source: URL? = nil,
                   urlPrefix: String = "https://s3.test/part", extra: [String: Any] = [:]) -> [String: Any] {
     let file = source ?? root.appendingPathComponent("src-\(UUID().uuidString)")

@@ -1,10 +1,7 @@
 apply plugin: 'com.android.library'
 apply plugin: 'kotlin-android'
-// Generates NativeRNFileUploaderSpec from src/NativeRNFileUploader.ts, per the
-// codegenConfig block in package.json. Required for the TurboModule.
 apply plugin: 'com.facebook.react'
 
-// Inherit the host app's toolchain; the fallbacks match Diana, the only consumer.
 def safeExtGet(prop, fallback) {
     rootProject.ext.has(prop) ? rootProject.ext.get(prop) : fallback
 }
@@ -17,8 +14,6 @@ android {
     defaultConfig {
         minSdkVersion safeExtGet('minSdkVersion', 29)
         targetSdkVersion safeExtGet('targetSdkVersion', 36)
-        // Keeps the Gson-persisted models intact under the host app's R8. See the
-        // file for why a minified build breaks silently without it.
         consumerProguardFiles 'consumer-rules.pro'
     }
 
@@ -42,7 +37,6 @@ repositories {
 }
 
 dependencies {
-    // Version supplied by the React Native Gradle plugin.
     implementation 'com.facebook.react:react-android'
 
     implementation 'androidx.core:core-ktx:1.13.1'

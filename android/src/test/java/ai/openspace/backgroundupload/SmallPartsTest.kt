@@ -27,7 +27,6 @@ class AttemptEventTest {
     assertEquals(BodyCap.ATTEMPT_MAX_BYTES, e.responseBody!!.length)
     assertEquals(true, e.responseBodyTruncated)
     assertEquals(2, e.attempt)
-    // 3-byte characters: the cut backs off to a whole character.
     val wide = AttemptEvent.ofResponse(entry(), "r1", "https://x", null, response.copy(body = "\u20ac".repeat(2_000)), false, 7)
     assertEquals(BodyCap.ATTEMPT_MAX_BYTES / 3, wide.responseBody!!.length)
   }
@@ -182,7 +181,7 @@ class TransferGateTest {
     }
     repeat(3) { started.receive() }
     yield()
-    assertNull(started.tryReceive().getOrNull()) // the 4th normal waits
+    assertNull(started.tryReceive().getOrNull())
     assertEquals(1, gate.availableSlots)
     val high = launch { gate.withPermit(highPriority = true) { started.send("high"); release.await() } }
     assertEquals("high", started.receive())

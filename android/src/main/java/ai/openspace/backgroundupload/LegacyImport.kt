@@ -4,25 +4,11 @@ import android.content.Context
 import com.google.gson.Gson
 import java.io.File
 
-/**
- * First v10 launch. Each v9 journal entry becomes a read-only settled row
- * with key `legacy` and the v9 upload id. Nothing is delivered; the app
- * reads the rows with getRequests() and cancels them. v9 chunked manifests
- * are left in place: a same-id enqueue adopts them.
- *
- * The caller cancels the v9 WorkManager rows after this returns true. The
- * order is safe: under v10 code a v9 row exits at once (it has no entry
- * id), so nothing can write a v9 journal file after the import.
- *
- * Runs once, guarded by a marker file. A failed row save leaves the marker
- * unwritten, so the next launch tries again.
- */
 object LegacyImport {
   const val MARKER = "v9-imported"
   const val KEY = "legacy"
   const val V9_JOURNAL_DIR = "rnbgupload-events"
 
-  /** The v9 journal Entry, every field nullable: Gson reads whatever is there. */
   data class V9Entry(
     val eventId: String?,
     val uploadId: String?,
@@ -32,11 +18,9 @@ object LegacyImport {
 
   private val gson = Gson()
 
-  /** Returns true when the import ran at this launch (no marker yet). */
   fun runOnce(context: Context, store: QueueStore): Boolean =
     runOnce(File(QueueStore.rootDir(context), MARKER), File(context.filesDir, V9_JOURNAL_DIR), store)
 
-  /** [runOnce] over plain files, for the JVM tests. */
   internal fun runOnce(marker: File, v9Dir: File, store: QueueStore): Boolean {
     if (marker.exists()) return false
     val complete = import(v9Dir, store)
@@ -47,10 +31,6 @@ object LegacyImport {
     return true
   }
 
-  /**
-   * Imports every v9 journal entry in [v9Dir]. The newest entry per upload
-   * id wins. Returns false when a row could not be saved (its file is kept).
-   */
   internal fun import(v9Dir: File, store: QueueStore): Boolean {
     val files = v9Dir.listFiles { f -> f.extension == "json" } ?: return true
     val read = files.mapNotNull { f ->
@@ -67,7 +47,7 @@ object LegacyImport {
       val row = if (uploadId == null) null else legacyRow(newest)
       val saved = when {
         row == null -> true
-        store.load(row.id) != null -> true // a v10 entry already owns the id
+        store.load(row.id) != null -> true
         else -> runCatching { store.save(row) }.isSuccess
       }
       if (saved) group.forEach { it.first.delete() } else complete = false

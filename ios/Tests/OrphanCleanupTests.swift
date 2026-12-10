@@ -1,9 +1,6 @@
 import XCTest
 @testable import RNBGUCore
 
-/// The boot cleanup: an orphan directory (no entry.json, not v9) that holds
-/// only copied bodies and is older than `QueueStore.orphanMinAgeMs` is
-/// deleted, and the boot snapshot reports it. Anything else stays.
 final class OrphanCleanupTests: XCTestCase {
   private var root: URL!
 
@@ -15,11 +12,9 @@ final class OrphanCleanupTests: XCTestCase {
     try? FileManager.default.removeItem(at: root)
   }
 
-  /// The Harness clock. Files written by a test are aged against it.
   private let clock: Double = 1_700_000_000_000
   private var old: Double { clock - QueueStore.orphanMinAgeMs - 1_000 }
 
-  /// The store as the first process sees it, to stage files before a launch.
   private var disk: QueueStore { QueueStore(root: root.appendingPathComponent("queue")) }
 
   private func body() -> String { BodyStaging.uniqueName(BodyStaging.bodyPrefix) }
@@ -29,7 +24,6 @@ final class OrphanCleanupTests: XCTestCase {
     writeFile(disk.fileURL(id, name), bytes: bytes)
   }
 
-  /// Sets the modification time of `id`'s directory and every file in it.
   private func age(_ id: String, _ ms: Double) {
     let d = disk.dir(id)
     let date = Date(timeIntervalSince1970: ms / 1000)
@@ -57,12 +51,10 @@ final class OrphanCleanupTests: XCTestCase {
     return value.compactMapValues { ($0 as? NSNumber)?.int64Value }
   }
 
-  /// Boots a process over the staged disk and returns its snapshot orphans.
   private func bootOrphans() throws -> [String: Int64] {
     try snapshot(Harness(root: root).takeDiagnostics(), "orphans")
   }
 
-  /// Every path under the root, with its size and modification time.
   private func diskState() -> [String: String] {
     var out: [String: String] = [:]
     let walker = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil)
@@ -73,8 +65,6 @@ final class OrphanCleanupTests: XCTestCase {
     return out
   }
 
-  // MARK: - Deleted
-
   func testAnOldOrphanWithOnlyCopiedBodiesIsDeletedAndCounted() throws {
     orphanFile("a", body(), bytes: 7)
     orphanFile("a", body(), bytes: 9)
@@ -84,11 +74,7 @@ final class OrphanCleanupTests: XCTestCase {
     XCTAssertFalse(FileIO.exists(disk.dir("a")))
   }
 
-  // MARK: - Kept
-
   func testAnOrphanWithAnEntryJsonTmpFileIsNeverDeleted() throws {
-    // A save that renamed entry.json.tmp but did not reach the disk before
-    // a crash: the enqueue may have resolved, so this can be the only copy.
     let copy = body()
     orphanFile("a", copy, bytes: 7)
     orphanFile("a", "entry.json.tmp", bytes: 3)
@@ -105,7 +91,6 @@ final class OrphanCleanupTests: XCTestCase {
     orphanFile("a", copy, bytes: 7)
     try FileManager.default.createSymbolicLink(at: disk.fileURL("a", link), withDestinationURL: target)
     age("a", old)
-    // The link's own time, so only the link rule can keep the directory.
     var times = [timeval(tv_sec: Int(old / 1000), tv_usec: 0), timeval(tv_sec: Int(old / 1000), tv_usec: 0)]
     XCTAssertEqual(lutimes(disk.fileURL("a", link).path, &times), 0)
     try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: old / 1000)],
@@ -135,12 +120,11 @@ final class OrphanCleanupTests: XCTestCase {
 
   func testAnOrphanYoungerThanTheAgeLimitIsKept() throws {
     orphanFile("a", body(), bytes: 7)
-    age("a", clock - QueueStore.orphanMinAgeMs) // exactly the limit: not older
+    age("a", clock - QueueStore.orphanMinAgeMs)
     let newest = body()
     orphanFile("b", body(), bytes: 5)
     orphanFile("b", newest, bytes: 4)
     age("b", old)
-    // One new file: the newest file decides.
     try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: (clock - 1_000) / 1000)],
                                           ofItemAtPath: disk.fileURL("b", newest).path)
     XCTAssertEqual(try bootOrphans(), orphans(2, 16))
@@ -225,7 +209,6 @@ final class OrphanCleanupTests: XCTestCase {
     age("a", old)
     h.store.beforeOrphanRemoval = { writeFile($0.appendingPathComponent(QueueStore.entryName), "{}") }
     h.relaunch()
-    // The count saw an orphan; the cleanup found an entry file and kept it.
     XCTAssertEqual(try snapshot(h.takeDiagnostics(), "orphans"), orphans(1, 7))
     XCTAssertEqual(names("a").count, 2)
   }
@@ -263,7 +246,6 @@ final class OrphanCleanupTests: XCTestCase {
     orphanFile("gone", body() + ".tmp", bytes: 5)
     try FileManager.default.createDirectory(at: disk.dir("empty"), withIntermediateDirectories: true)
     for id in ["live", "cap", "blobbed", "unknown", "gone", "empty"] { age(id, old) }
-    // The walker reports /private/var for /var, so match the path ends.
     let gone = "/queue/" + disk.dir("gone").lastPathComponent
     let isQueueRoot: (String) -> Bool = { $0.hasSuffix("/queue") }
     let before = diskState().filter { !isQueueRoot($0.key) && !$0.key.hasSuffix(gone) && !$0.key.contains(gone + "/") }
@@ -300,14 +282,12 @@ final class OrphanCleanupTests: XCTestCase {
     XCTAssertEqual(FileIO.size(h.store.fileURL("cap", kept)), 30)
   }
 
-  // MARK: - Names
-
   func testOnlyTheNamesStagingWritesAreDeletable() {
     for name in [body(), body() + ".tmp"] {
       XCTAssertTrue(QueueStore.isCopiedBodyFile(name), name)
     }
     for name in [blob(), blob() + ".tmp", ChunkedManifestV9.blobName, QueueStore.manifestName,
-                 QueueStore.entryName, "entry.json.tmp", "body-", "body-123", "body-" + UUID().uuidString, // upper case
+                 QueueStore.entryName, "entry.json.tmp", "body-", "body-123", "body-" + UUID().uuidString,
                  body() + ".tmp.tmp", body() + "x", "part-0.inc.0-10", "part-0.tmp", "notes.tmp"] {
       XCTAssertFalse(QueueStore.isCopiedBodyFile(name), name)
     }

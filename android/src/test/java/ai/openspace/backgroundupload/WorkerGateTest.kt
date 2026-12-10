@@ -11,7 +11,6 @@ class WorkerGateTest {
 
   @After
   fun tearDown() {
-    // A process-wide singleton. Leave nothing for other tests.
     listOf("g1", "g2").forEach { id -> WorkerGate.release(id, a); WorkerGate.release(id, b) }
   }
 

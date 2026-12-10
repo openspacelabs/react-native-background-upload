@@ -21,7 +21,6 @@ class JsonBridgeTest {
   fun `fractions and very large magnitudes keep a decimal form`() {
     assertEquals("1.5", JsonBridge.numberText(1.5))
     assertEquals("0.1", JsonBridge.numberText(0.1))
-    // Above 2^53 a double can not hold every integer, so it stays a double.
     assertEquals(1e20, (JsonBridge.parse(JsonBridge.numberText(1e20)) as Double), 0.0)
   }
 

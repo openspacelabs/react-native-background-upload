@@ -8,8 +8,6 @@ import {
   type Settings,
 } from '../registry';
 
-// The expiresAt that every enqueue sends: the largest valid Date. Native on
-// 11.3.0 and earlier requires a number there, and never reaches this one.
 const NO_DEADLINE = 8_640_000_000_000_000;
 
 const setup = (settings: Partial<Settings> = {}) => {
@@ -200,7 +198,6 @@ describe('mutate', () => {
         key: 'k',
         request: (_vars: { s: string }) => ({ url: 'https://x', data: null }),
       });
-      // JSON.stringify({ s }) adds {"s":""} = 8 bytes around the payload.
       const fits = 'a'.repeat(MAX_VARS_BYTES - 8);
       await expect(send.mutate({ s: fits })).resolves.toBeDefined();
       await expect(send.mutate({ s: fits + 'a' })).rejects.toThrow(
@@ -228,7 +225,6 @@ describe('mutate', () => {
         key: 'k',
         request: (_vars: { s: string }) => ({ url: 'https://x', data: null }),
       });
-      // 1400 three-byte characters = 4200 bytes but only 1400 code units.
       await expect(send.mutate({ s: '€'.repeat(1400) })).rejects.toThrow(
         /4208 bytes/,
       );
@@ -313,7 +309,6 @@ describe('mutate', () => {
     };
 
     it('allows at most one body kind', async () => {
-      // A DELETE has no body. So does a POST whose meaning is in the URL.
       const { promise, enqueue } = mutateWith({
         url: 'https://x',
         method: 'DELETE',
@@ -442,8 +437,6 @@ describe('mutate', () => {
       ).rejects.toThrow(/method must be one of/);
     });
 
-    // expiresAt is deprecated and ignored. An ignored value must never be
-    // the reason a request is refused.
     it.each([NaN, Infinity, 0, -5, 42, 'soon', null])(
       'accepts expiresAt %p and sends the no-deadline value',
       async (expiresAt) => {
@@ -662,7 +655,6 @@ describe('mutate', () => {
       const off = mutateWith({ url: 'https://x', wifiOnly: false });
       await off.promise;
       expect(off.enqueue.mock.calls[0][0].descriptor.wifiOnly).toBe(false);
-      // Absent means the entry follows setWifiOnly(), so nothing crosses.
       const follow = mutateWith({ url: 'https://x' });
       await follow.promise;
       expect(follow.enqueue.mock.calls[0][0].descriptor).not.toHaveProperty(
@@ -912,7 +904,6 @@ describe('mutate', () => {
       await timed('a').mutate(null);
       await timed('a').mutate(null);
       await timed('b').mutate(null);
-      // The duplicate-key warning of the second define('a') is the other one.
       const deprecations = warn.mock.calls.filter(([m]) =>
         /expiresAt/.test(m),
       );
@@ -971,7 +962,6 @@ describe('slow native enqueue', () => {
     return { promise, resolve, reject };
   };
 
-  /** Settles to 'pending' while `promise` has not settled. */
   const peek = async (promise: Promise<unknown>): Promise<unknown> =>
     Promise.race([promise, Promise.resolve('pending')]);
 

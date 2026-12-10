@@ -1,18 +1,5 @@
 import Foundation
 
-/// Durable "<sessionId>:<taskIdentifier>" -> Meta mapping.
-///
-/// Apple documents `taskDescription` only as an app string with no promise
-/// that it survives process death, and DTS guidance is to persist task
-/// metadata keyed by the stable taskIdentifier. taskDescription stays the
-/// primary owner; this map is the durable fallback. Both are written before
-/// the task resumes.
-///
-/// It also records why the library cancelled a task (`purpose`), so the
-/// NSURLErrorCancelled callback can tell a pause or a supersede (no outcome)
-/// from a cancel the system made (a transient retry).
-///
-/// One JSON file, cached in memory, written through on every change.
 final class TaskMap {
   enum Purpose: String, Codable {
     case attempt
@@ -29,11 +16,6 @@ final class TaskMap {
     var headerGeneration: Int?
     var generation: Int?
     var purpose: Purpose?
-    /// true when the task was created while the app was active. iOS starts
-    /// a task created in the background at its own discretion and ignores
-    /// isDiscretionary = false, so such a task is replaced when the app
-    /// becomes active. nil in tasks created before this field: those count
-    /// as background tasks.
     var foreground: Bool?
 
     init(id: String, partIndex: Int? = nil, incarnation: String? = nil, attempt: Int? = nil,
@@ -63,7 +45,6 @@ final class TaskMap {
       requestId = try c.decodeIfPresent(String.self, forKey: .requestId)
       headerGeneration = try c.decodeIfPresent(Int.self, forKey: .headerGeneration)
       generation = try c.decodeIfPresent(Int.self, forKey: .generation)
-      // An unknown purpose from a newer build reads as nil.
       purpose = (try? c.decodeIfPresent(String.self, forKey: .purpose)).flatMap { Purpose(rawValue: $0) }
       foreground = try c.decodeIfPresent(Bool.self, forKey: .foreground)
     }
@@ -94,7 +75,6 @@ final class TaskMap {
     }
   }
 
-  /// set for many tasks, in one write of the file.
   func set(_ entries: [(key: String, meta: Meta)]) {
     guard !entries.isEmpty else { return }
     queue.sync {
@@ -103,7 +83,6 @@ final class TaskMap {
     }
   }
 
-  /// How many times this instance wrote the file. For tests.
   var writeCount: Int { queue.sync { writes } }
   private var writes = 0
 
@@ -118,13 +97,10 @@ final class TaskMap {
     }
   }
 
-  /// Records why the library is about to cancel a task. Creates the entry
-  /// when the task has none (a v9 task).
   func setPurpose(_ purpose: Purpose, forKey key: String, id: String) {
     setPurpose(purpose, for: [(key: key, id: id)])
   }
 
-  /// setPurpose for many tasks, in one write of the file.
   func setPurpose(_ purpose: Purpose, for tasks: [(key: String, id: String)]) {
     guard !tasks.isEmpty else { return }
     queue.sync {
@@ -145,7 +121,6 @@ final class TaskMap {
     }
   }
 
-  /// The highest header generation a task was tagged with, or nil.
   func maxHeaderGeneration() -> Int? {
     queue.sync { cache.values.compactMap(\.headerGeneration).max() }
   }
@@ -162,7 +137,6 @@ final class TaskMap {
     }
   }
 
-  // Caller holds `queue`.
   private func write() {
     writes += 1
     guard let data = try? JSONEncoder().encode(cache) else { return }

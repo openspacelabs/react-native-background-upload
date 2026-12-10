@@ -36,7 +36,7 @@ class QueueControllerTest {
     journal = EventJournal(tmp.newFolder("journal"), retryLater = { _, _ -> })
     settings = QueueSettingsStore(File(root, "settings.json"))
     controller = QueueController(store, journal, settings, events, scheduler, { it in running }, { now })
-    journal.drain(listener) // JS is subscribed
+    journal.drain(listener)
   }
 
   @After
@@ -47,8 +47,6 @@ class QueueControllerTest {
   private fun source(name: String, size: Int) = File(tmp.newFolder(), name).apply { writeBytes(ByteArray(size) { it.toByte() }) }
 
   private fun dirFiles(id: String = "e1") = store.entryDir(id).list()!!.toSet()
-
-  // MARK: - enqueue
 
   @Test
   fun `create stages the json body, persists, schedules, then emits`() {
@@ -93,16 +91,15 @@ class QueueControllerTest {
   fun `same body on a queued entry resumes with the new headers and vars, and stores the downgrade expiresAt`() {
     controller.enqueue(parsed())
     assertEquals(QueueEntry.NO_DEADLINE, store.load("e1")!!.expiresAt)
-    // An earlier version's entry, with its expiresAt long past.
     store.save(store.load("e1")!!.copy(expiresAt = 5))
     val bodyFile = store.load("e1")!!.body!!.fileName
     controller.enqueue(parsed(descriptor = desc(dataJson = """{"a":1}""", headers = mapOf("Authorization" to "Bearer new")), varsJson = """{"n":2}"""))
     val e = store.load("e1")!!
     assertEquals("Bearer new", e.descriptor!!.headers["Authorization"])
     assertEquals("""{"n":2}""", e.varsJson)
-    assertEquals(QueueEntry.NO_DEADLINE, e.expiresAt) // so 11.0.2 to 11.3.0 do not expire it after a downgrade
+    assertEquals(QueueEntry.NO_DEADLINE, e.expiresAt)
     assertEquals(EntryState.QUEUED, e.state)
-    assertEquals(1, e.generation) // the same body: queued again, not replaced
+    assertEquals(1, e.generation)
     assertEquals(bodyFile, e.body!!.fileName)
     assertEquals(listOf("e1", "e1"), scheduler.scheduled)
   }
@@ -127,7 +124,6 @@ class QueueControllerTest {
 
   @Test
   fun `a different body on a queued entry with a worker sleeping out a short backoff is accepted`() {
-    // The gate is held, but the entry is queued. The contract: queued is not running.
     controller.enqueue(parsed())
     running += "e1"
     controller.enqueue(parsed(descriptor = desc(dataJson = """{"a":2}""")))
@@ -145,7 +141,7 @@ class QueueControllerTest {
     assertEquals(0, e.attempts)
     assertNull(e.settledEventId)
     assertEquals("""{"a":2}""", File(store.entryDir("e1"), "body-2.json").readText())
-    assertEquals(setOf("entry.json", "body-2.json"), dirFiles()) // the old body is pruned
+    assertEquals(setOf("entry.json", "body-2.json"), dirFiles())
   }
 
   @Test
@@ -185,7 +181,7 @@ class QueueControllerTest {
     val e = store.load("e1")!!
     assertEquals(EntryState.QUEUED, e.state)
     assertEquals(2, e.generation)
-    assertEquals(0, e.attempts) // attempts count the current generation
+    assertEquals(0, e.attempts)
   }
 
   @Test
@@ -207,7 +203,6 @@ class QueueControllerTest {
     val e = store.load("e1")!!
     val counted = e.descriptor!!.parts!!.map { it.copy(transientHitsByRule = mapOf("400" to it.start.toInt() / 10 + 1)) }
     store.save(e.copy(descriptor = e.descriptor!!.copy(parts = counted)))
-    // The same parts in the other order: each count follows its range start.
     controller.enqueue(parsed(descriptor = forward.copy(parts = forward.parts!!.reversed())))
     val live = store.load("e1")!!.descriptor!!.parts!!
     assertEquals(listOf(10L to mapOf("400" to 2), 0L to mapOf("400" to 1)), live.map { it.start to it.transientHitsByRule })
@@ -264,23 +259,21 @@ class QueueControllerTest {
     assertEquals(EntryState.QUEUED, e.state)
   }
 
-  // MARK: - legacy row over a v9 manifest
-
   @Test
   fun `a same-id enqueue over a legacy row with a v9 manifest adopts it one generation up`() {
     v9Dir("e1", v9Parts, 20)
     store.save(LegacyImport.legacyRow(LegacyImport.V9Entry("x", "e1", "error", 5))!!)
     val legacy = store.load("e1")!!
-    assertEquals(0L to 0L, legacy.bytesSent to legacy.totalBytes) // legacy rows report 0/0 bytes
+    assertEquals(0L to 0L, legacy.bytesSent to legacy.totalBytes)
     controller.enqueue(parsed(descriptor = desc(url = null, method = "PUT", file = "/gone.bin", parts = listOf(part(0, 10), part(10, 20)))))
     val e = store.load("e1")!!
     assertFalse(e.legacy)
     assertEquals(2, e.generation)
     assertEquals(5, e.createdAt)
-    assertTrue(e.descriptor!!.parts!![0].accepted) // the v9 progress is kept
+    assertTrue(e.descriptor!!.parts!![0].accepted)
     assertFalse(e.descriptor!!.parts!![1].accepted)
     assertEquals(10, e.bytesSent)
-    assertEquals(setOf("entry.json", "blob"), dirFiles()) // the manifest is pruned
+    assertEquals(setOf("entry.json", "blob"), dirFiles())
   }
 
   @Test
@@ -305,10 +298,9 @@ class QueueControllerTest {
     assertEquals("blob", e.body!!.fileName)
     assertTrue(e.descriptor!!.parts!!.none { it.accepted })
     assertEquals(0, e.bytesSent)
-    assertEquals(setOf("entry.json", "blob"), dirFiles()) // the manifest is pruned
+    assertEquals(setOf("entry.json", "blob"), dirFiles())
   }
 
-  /** A legacy row whose v9 manifest can not be read, over a v9 blob of 20 zero bytes. */
   private fun legacyRowOverV9Blob(): File {
     val dir = store.entryDir("e1").apply { mkdirs() }
     File(dir, "blob").writeBytes(ByteArray(20))
@@ -350,8 +342,6 @@ class QueueControllerTest {
     assertTrue(store.load("e1")!!.legacy)
   }
 
-  // MARK: - chunked replace (a present file wins over the old blob)
-
   private fun chunkedErrorEntry(): File {
     val first = source("first.bin", 20)
     controller.enqueue(parsed(descriptor = desc(url = null, method = "PUT", file = first.path, parts = listOf(part(0, 10), part(10, 20)))))
@@ -369,7 +359,7 @@ class QueueControllerTest {
     assertEquals(2, e.generation)
     assertEquals("blob-2", e.body!!.fileName)
     assertArrayEquals(bytes, store.bodyFile(e)!!.readBytes())
-    assertEquals(setOf("entry.json", "blob-2"), dirFiles()) // the old blob is pruned
+    assertEquals(setOf("entry.json", "blob-2"), dirFiles())
   }
 
   @Test
@@ -402,8 +392,6 @@ class QueueControllerTest {
     assertEquals(1, store.load("e1")!!.generation)
   }
 
-  // MARK: - staging outside the lock
-
   @Test
   fun `a new file body is copied outside the store lock`() {
     val src = source("big.bin", 1000)
@@ -433,13 +421,12 @@ class QueueControllerTest {
   fun `a pre-staged body that no longer fits is deleted and staged again under the lock`() {
     controller.enqueue(parsed())
     store.save(store.load("e1")!!.copy(state = EntryState.ERROR))
-    // Between the staging and the lock, the entry moves on to another generation.
     controller.afterPreStage = { store.save(store.load("e1")!!.copy(generation = 5)) }
     controller.enqueue(parsed(descriptor = desc(dataJson = """{"a":2}""")))
     val e = store.load("e1")!!
     assertEquals(6, e.generation)
     assertEquals("body-6.json", e.body!!.fileName)
-    assertEquals(setOf("entry.json", "body-6.json"), dirFiles()) // body-2.json is gone
+    assertEquals(setOf("entry.json", "body-6.json"), dirFiles())
   }
 
   @Test
@@ -451,8 +438,6 @@ class QueueControllerTest {
     assertEquals(QueueException.E_RUNNING, e.code)
     assertEquals(setOf("entry.json", "body-1.json"), dirFiles())
   }
-
-  // MARK: - v9 adoption
 
   private fun v9Dir(id: String, parts: String, blobSize: Int): File {
     val dir = store.entryDir(id).apply { mkdirs() }
@@ -508,8 +493,6 @@ class QueueControllerTest {
     assertEquals(QueueException.E_INVALID, e.code)
     assertEquals(setOf("manifest.json", "blob"), dirFiles())
   }
-
-  // MARK: - cancel
 
   @Test
   fun `cancel of a live entry journals, settles cancelled, stops work, emits, and forgets after ack`() {
@@ -576,16 +559,15 @@ class QueueControllerTest {
     val dir = store.entryDir("e1")
     dir.setWritable(false)
     try {
-      controller.cancel("e1") // resolves: the journaled record is the cancel
+      controller.cancel("e1")
     } finally {
       dir.setWritable(true)
     }
     val record = journal.unacknowledged().single()
     assertEquals(EventJournal.KIND_CANCELLED, record.kind)
-    assertEquals(EntryState.QUEUED, store.load("e1")!!.state) // the save was lost
-    assertEquals(listOf("e1"), scheduler.cancelled) // a running request can not settle again
+    assertEquals(EntryState.QUEUED, store.load("e1")!!.state)
+    assertEquals(listOf("e1"), scheduler.cancelled)
     assertEquals(listOf("settled:e1:cancelled"), events.log)
-    // JS calls cancel() again: the journaled cancel is applied, not a second one.
     events.log.clear()
     controller.cancel("e1")
     val e = store.load("e1")!!
@@ -605,7 +587,7 @@ class QueueControllerTest {
     smallController.enqueue(parsed())
     smallController.cancel("e1")
     val own = store.load("e1")!!.settledEventId!!
-    assertNotNull(small.find(own)) // without it, the sweep forgets the row with no outcome
+    assertNotNull(small.find(own))
     assertNotNull(small.find(named))
   }
 
@@ -673,8 +655,6 @@ class QueueControllerTest {
     assertEquals(emptyList<String>(), events.log)
   }
 
-  // MARK: - pause, resume, wifi, headers
-
   @Test
   fun `pause moves live rows to paused with no outcome, and resume brings them back`() {
     store.save(entry(id = "q", state = EntryState.QUEUED))
@@ -688,7 +668,6 @@ class QueueControllerTest {
     assertEquals(setOf("q", "r", "a", "s"), scheduler.cancelled.toSet())
     assertEquals(emptyList<EventJournal.SettledRecord>(), journal.unacknowledged())
 
-    // A header change while paused makes one parked entry's generation stale.
     store.save(store.load("s")!!.copy(parkedGeneration = -1))
     controller.resume()
     assertFalse(settings.load().paused)
@@ -697,7 +676,6 @@ class QueueControllerTest {
     assertEquals(EntryState.AWAITING_AUTH, store.load("a")!!.state)
     assertEquals(EntryState.QUEUED, store.load("s")!!.state)
     assertTrue(scheduler.scheduled.containsAll(listOf("q", "r", "s")))
-    // The parked one gets no row, and a wake an earlier version left is cancelled.
     assertEquals(emptyList<Pair<String, Long>>(), scheduler.wakes)
     assertTrue("a" in scheduler.cancelledWakes)
   }
@@ -732,12 +710,12 @@ class QueueControllerTest {
     controller.pause()
     events.log.clear()
     controller.resume(listOf("capture"))
-    assertEquals(EntryState.PAUSED, store.load("c")!!.state) // the gate still pauses it
+    assertEquals(EntryState.PAUSED, store.load("c")!!.state)
     assertEquals(emptyList<String>(), events.log)
 
     controller.pause(listOf("capture"))
     controller.resume()
-    assertEquals(EntryState.PAUSED, store.load("c")!!.state) // its key still pauses it
+    assertEquals(EntryState.PAUSED, store.load("c")!!.state)
     assertEquals(EntryState.QUEUED, store.load("n")!!.state)
     assertEquals(listOf("state:n:queued"), events.log)
     assertFalse("c" in scheduler.scheduled)
@@ -813,7 +791,7 @@ class QueueControllerTest {
     val file = File(root, "settings.json")
     controller.setWifiOnly(true)
     assertTrue(file.exists())
-    file.delete() // a second write would create it again
+    file.delete()
     controller.setWifiOnly(true)
     assertFalse("the same value writes nothing", file.exists())
     assertTrue(settings.load().wifiOnly)
@@ -840,7 +818,6 @@ class QueueControllerTest {
     }
   }
 
-  /** Runs [block] while the settings file cannot be written. Entry directories that already exist stay writable. */
   private fun withSettingsUnwritable(block: () -> Unit) {
     root.setWritable(false)
     try {
@@ -883,7 +860,6 @@ class QueueControllerTest {
     assertFalse(settings.load().paused)
   }
 
-  /** Runs [block] while the entry file of [id] cannot be written. */
   private fun <T> withEntryUnwritable(id: String, block: () -> T): T {
     val dir = store.entryDir(id)
     dir.setWritable(false)
@@ -946,7 +922,6 @@ class QueueControllerTest {
     withSettingsUnwritable { controller.updateHeaders(mapOf("Authorization" to "Bearer new")) }
     assertEquals(1, store.load("a")!!.headerGeneration)
     assertEquals(0, savedSettings().headerGeneration)
-    // A new process reads settings.json, which still holds generation 0.
     val relaunched = QueueSettingsStore(File(root, "settings.json"))
     QueueController(store, journal, relaunched, events, scheduler, { it in running }, { now }).resume()
     assertEquals("it holds new headers it never tried", EntryState.QUEUED, store.load("a")!!.state)
@@ -955,7 +930,7 @@ class QueueControllerTest {
   @Test
   fun `the next settings call saves a value that is behind`() {
     withSettingsUnwritable { controller.setWifiOnly(true) }
-    controller.setWifiOnly(true) // the same value
+    controller.setWifiOnly(true)
     assertTrue(savedSettings().wifiOnly)
   }
 
@@ -964,11 +939,9 @@ class QueueControllerTest {
     store.save(entry(id = "q", state = EntryState.QUEUED))
     withSettingsUnwritable { controller.updateHeaders(mapOf("Authorization" to "t1")) }
     assertEquals(1, store.load("q")!!.headerGeneration)
-    // A new process reads settings.json, which still holds 0.
     val relaunched = QueueSettingsStore(File(root, "settings.json"))
     val c = QueueController(store, journal, relaunched, events, scheduler, { it in running }, { now })
     c.updateHeaders(mapOf("Authorization" to "t2"))
-    // A worker that sent t1 under generation 1 and gets a 401 must see newer headers.
     assertEquals(2, relaunched.load().headerGeneration)
     assertEquals(2, store.load("q")!!.headerGeneration)
   }
@@ -1024,8 +997,6 @@ class QueueControllerTest {
     assertEquals(listOf("state:p:queued"), events.log)
   }
 
-  // MARK: - ack and replay
-
   @Test
   fun `ack forgets a completed entry of the current generation only`() {
     val current = "00000000-0000-0000-0000-00000000000c"
@@ -1038,7 +1009,7 @@ class QueueControllerTest {
     controller.ack(listOf(current))
     assertNull(store.load("e1"))
     assertEquals(listOf("e1"), scheduler.cancelled)
-    controller.ack(listOf(current)) // idempotent
+    controller.ack(listOf(current))
   }
 
   @Test
@@ -1050,9 +1021,6 @@ class QueueControllerTest {
     assertNull(journal.find(id))
     assertNotNull(store.load("e1"))
   }
-
-  // A settle journaled and emitted its record, but the store write failed:
-  // the entry is still live at the record's generation.
 
   @Test
   fun `ack of a completed record on a still-running entry settles and forgets it, so the sweep does not re-run it`() {
@@ -1116,8 +1084,6 @@ class QueueControllerTest {
     assertEquals(3, controller.unacknowledged(listener).single().deliveries)
   }
 
-  // MARK: - boot sweep
-
   @Test
   fun `sweep applies a record that the store transition missed`() {
     val id = "00000000-0000-0000-0000-000000000010"
@@ -1169,9 +1135,6 @@ class QueueControllerTest {
 
   @Test
   fun `many parked entries with expiresAt 12 hours away make no WorkManager row, at park, resume or a later start`() {
-    // 11.3.0 gave each parked entry a wake at its expiresAt when that was
-    // less than 24 hours away: 250 rows here, more than the app's 20
-    // JobScheduler slots. Now a parked entry has no row at all.
     val ops = WorkerOps(store, journal, settings, events, scheduler) { now }
     val expiresAt = now + 12 * 60 * 60 * 1000L
     for (n in 1..250) {
@@ -1180,8 +1143,8 @@ class QueueControllerTest {
     }
     controller.pause()
     controller.resume()
-    controller.sweep() // the next app start
-    now = expiresAt + 60_000 // past every expiresAt
+    controller.sweep()
+    now = expiresAt + 60_000
     controller.sweep()
     assertEquals(0, scheduler.wakes.size)
     assertEquals(0, scheduler.scheduled.size)
@@ -1198,7 +1161,7 @@ class QueueControllerTest {
     file.writeText(text.replace("\"expiresAt\":${FAR_FUTURE}", "\"expiresAt\":${now - 60_000}"))
     val relaunched = QueueStore(root, RequestIndex())
     val loaded = relaunched.load("old")!!
-    assertEquals(now - 60_000, loaded.expiresAt) // kept as stored
+    assertEquals(now - 60_000, loaded.expiresAt)
     QueueController(relaunched, journal, settings, events, scheduler, { false }, { now }).sweep()
     assertEquals(EntryState.QUEUED, relaunched.load("old")!!.state)
     assertEquals(listOf("old"), scheduler.scheduled)
@@ -1219,7 +1182,7 @@ class QueueControllerTest {
     val stored = record("00000000-0000-0000-0000-0000000000e1", id = "x", kind = EventJournal.KIND_ERROR).copy(
       errorKind = "expired", message = "expired before completion",
     )
-    EventJournal(dir, retryLater = { _, _ -> }).append(stored) // no JS listener then
+    EventJournal(dir, retryLater = { _, _ -> }).append(stored)
     store.save(entry(id = "x", state = EntryState.ERROR, settledEventId = "00000000-0000-0000-0000-0000000000e1"))
     val upgraded = EventJournal(dir, retryLater = { _, _ -> })
     QueueController(store, upgraded, settings, events, scheduler, { false }, { now }).sweep()
@@ -1266,7 +1229,6 @@ class QueueControllerTest {
     store.save(entry(state = EntryState.COMPLETED, settledEventId = eventId))
     controller.sweep()
     assertNotNull(store.load("e1"))
-    // Its ack still forgets it.
     controller.ack(listOf(eventId))
     assertNull(store.load("e1"))
   }
@@ -1282,13 +1244,11 @@ class QueueControllerTest {
 
   @Test
   fun `sweep finishes a pause or resume that a process death cut short`() {
-    // resume() saved the setting, then died before the rows.
     store.save(entry(id = "p", state = EntryState.PAUSED))
     controller.sweep()
     assertEquals(EntryState.QUEUED, store.load("p")!!.state)
     assertEquals(listOf("p"), scheduler.scheduled)
 
-    // pause() saved the setting, then died before the rows.
     settings.update { it.copy(paused = true) }
     store.save(entry(id = "q", state = EntryState.QUEUED))
     store.save(entry(id = "r", state = EntryState.RUNNING))
@@ -1300,11 +1260,9 @@ class QueueControllerTest {
 
   @Test
   fun `sweep finishes a key pause or resume that a process death cut short`() {
-    // pause({ keys }) saved the set, then died before the rows.
     settings.update { it.copy(pausedKeys = setOf("capture")) }
     store.save(entry(id = "c", key = "capture", state = EntryState.QUEUED))
     store.save(entry(id = "n", key = "note", state = EntryState.QUEUED))
-    // resume({ keys }) of "video" saved the set, then died before the rows.
     store.save(entry(id = "v", key = "video", state = EntryState.PAUSED))
     controller.sweep()
     assertEquals(EntryState.PAUSED, store.load("c")!!.state)
@@ -1320,7 +1278,6 @@ class QueueControllerTest {
     store.save(entry(id = "a", key = "capture.file", createdAt = 500))
     store.save(entry(id = "b", key = "capture.session.create", createdAt = 900))
     store.save(entry(id = "p", state = EntryState.AWAITING_AUTH, expiresAt = FAR_FUTURE))
-    // A stale 10-year wake of "a", and a main-chain run of "a" retried 7 times. "b" has none.
     scheduler.runs += PendingRun("a", "ENQUEUED", 0, FAR_FUTURE, delayed = true)
     scheduler.runs += PendingRun("a", "ENQUEUED", 7, now + 60_000, delayed = false)
     scheduler.runs += PendingRun("p", "ENQUEUED", 0, now + 1_000, delayed = true)
@@ -1328,7 +1285,6 @@ class QueueControllerTest {
     val record = DiagnosticLog(file).drain().single()
     assertEquals(DiagnosticLog.INFO, record.level)
     assertEquals(BootSnapshot.MESSAGE, record.message)
-    // Read back from the JSON file, as the next launch does, so its numbers are doubles.
     val data = record.data!!
     assertEquals(3.0, data["entries"])
     assertEquals(mapOf("queued" to 2.0, "awaiting-auth" to 1.0), data["entriesByState"])
@@ -1378,9 +1334,6 @@ class QueueControllerTest {
     assertEquals(0.0, data["runs"])
   }
 
-  // MARK: - boot snapshot: v9 leftovers and orphans
-
-  /** Runs the sweep and returns what it wrote to the diagnostic log. */
   private fun sweepRecords(): List<DiagnosticLog.Record> {
     val file = File(tmp.newFolder(), "diagnostics.json")
     Diag.log = DiagnosticLog(file)
@@ -1388,7 +1341,6 @@ class QueueControllerTest {
     return DiagnosticLog(file).drain()
   }
 
-  /** A field of the snapshot, read back from the JSON file, so its numbers are doubles. */
   @Suppress("UNCHECKED_CAST")
   private fun snapshot(records: List<DiagnosticLog.Record>, field: String): Map<String, Any?> =
     records.single { it.level == DiagnosticLog.INFO }.data!![field] as Map<String, Any?>
@@ -1414,7 +1366,6 @@ class QueueControllerTest {
     "removedBytes" to removedBytes.toDouble(),
   )
 
-  /** Asserts both snapshot fields of one sweep. */
   private fun assertLeftovers(v9: Map<String, Any?>, orphans: Map<String, Any?>) {
     val records = sweepRecords()
     assertEquals(v9, snapshot(records, "v9Leftovers"))
@@ -1423,7 +1374,6 @@ class QueueControllerTest {
 
   private fun dirSize(id: String) = store.entryDir(id).listFiles()!!.sumOf { it.length() }
 
-  /** Every path under the store root, with its size and modification time. */
   private fun diskState(): Map<String, Pair<Long, Long>> =
     root.walkTopDown().associate { it.relativeTo(root).path to (it.length() to it.lastModified()) }
 
@@ -1473,7 +1423,6 @@ class QueueControllerTest {
   @Test
   fun `a directory a v10 entry owns is not counted`() {
     controller.enqueue(parsed())
-    // A v10 chunked entry that adopted a v9 blob owns it too.
     orphanFile("adopted", "blob", 40)
     store.save(entry(id = "adopted", body = StagedBody(StagedBody.CHUNKED, "blob", null, 40)))
     assertLeftovers(v9(), orphans())
@@ -1565,7 +1514,6 @@ class QueueControllerTest {
     assertEquals(1.0, counted["unownedUploads"])
     assertEquals(dirSize("d0").toDouble(), counted["unownedBytes"])
     assertEquals(1.0, counted["legacyRows"])
-    // The first directory listed, which the file system picks.
     assertTrue((counted["unownedIds"] as List<*>).single() in setOf("d0", "d1", "d2"))
   }
 
@@ -1632,19 +1580,14 @@ class QueueControllerTest {
     assertEquals(before, diskState())
   }
 
-  // MARK: - boot cleanup of orphans
-
-  /** A file time far before the test clock: every orphan test runs at [OLD] + age. */
   private val OLD = 1_000_000_000_000L
 
-  /** Sets the time of [id]'s directory and of every file in it. */
   private fun age(id: String, at: Long) {
     val dir = store.entryDir(id)
     dir.listFiles()!!.forEach { assertTrue(it.setLastModified(at)) }
     assertTrue(dir.setLastModified(at))
   }
 
-  /** The clock one millisecond past the age limit of files written at [OLD]. */
   private fun pastTheAge() {
     now = OLD + QueueStore.ORPHAN_MIN_AGE_MS + 1
   }
@@ -1664,8 +1607,6 @@ class QueueControllerTest {
 
   @Test
   fun `an orphan with an entry json tmp file is never deleted`() {
-    // A save that renamed entry.json.tmp but did not reach the disk before
-    // a crash: the enqueue may have resolved, so this can be the only copy.
     orphanFile("a", "body-1.json", 7)
     orphanFile("a", "entry.json.tmp", 3)
     age("a", OLD)
@@ -1705,12 +1646,11 @@ class QueueControllerTest {
   fun `an orphan younger than the age limit is kept`() {
     orphanFile("a", "body-1.json", 7)
     age("a", OLD)
-    now = OLD + QueueStore.ORPHAN_MIN_AGE_MS // exactly the limit: not older
+    now = OLD + QueueStore.ORPHAN_MIN_AGE_MS
     assertLeftovers(v9(), orphans(1, 7))
     orphanFile("b", "file-1", 5)
     age("b", OLD)
     pastTheAge()
-    // One file in the directory is new: the newest file decides.
     File(store.entryDir("b"), "file-1").setLastModified(now - 1_000)
     assertLeftovers(v9(), orphans(1, 5, removedDirs = 1, removedBytes = 7))
     assertTrue(File(store.entryDir("b"), "file-1").exists())
@@ -1796,7 +1736,6 @@ class QueueControllerTest {
     age("a", OLD)
     pastTheAge()
     store.beforeOrphanRemoval = { File(it, "entry.json").writeText("{}") }
-    // The count saw an orphan; the cleanup found an entry file and kept it.
     assertLeftovers(v9(), orphans(1, 7))
     assertEquals(setOf("entry.json", "body-1.json"), dirFiles("a"))
   }

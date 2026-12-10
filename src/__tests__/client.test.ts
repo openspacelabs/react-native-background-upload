@@ -1,10 +1,3 @@
-// Define all mocks inside the factory (no outer references) to avoid the
-// import-hoisting TDZ trap, then grab handles from the mocked module below.
-// The library reaches native through TurboModuleRegistry.getEnforcing, so that
-// is what has to be stubbed. The codegen event emitters are plain functions
-// that take a handler and return a subscription; the mock records the handlers
-// so a test can fire an event. remove() drops that one subscription, as RN's
-// EventEmitter does, so the same handler registered twice stays once.
 jest.mock('react-native', () => {
   const handlers: Record<string, Array<(e: unknown) => void>> = {};
   const emitter = (name: string) =>
@@ -50,7 +43,6 @@ import Upload, { chunkPlan, createUploadClient } from '../index';
 import { createFakeNative } from '../testing';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
-// Same object the module captured at import time.
 const native = (TurboModuleRegistry as any).getEnforcing('RNFileUploader');
 const fire = (name: string, event: unknown) =>
   (native.__handlers[name] ?? []).forEach((h: (e: unknown) => void) =>
@@ -177,7 +169,6 @@ describe('configure', () => {
     });
     afterEach(() => consoleWarn.mockRestore());
 
-    // An ignored value must never be the reason a call is refused.
     it.each([0, -1, NaN, Infinity, 1000, 'long'])(
       'accepts lifetimeMs %p and applies the rest of the call',
       (lifetimeMs) => {
@@ -249,8 +240,6 @@ describe('configure', () => {
       client.configure({ retry: { terminalHttp: { exmpt: [] } } } as never),
     ).toThrow(/^configure: unknown retry\.terminalHttp field "exmpt"/);
     expect(native.configure).not.toHaveBeenCalled();
-    // A rejected call leaves the earlier configuration whole: the headers
-    // provider from the first call still applies.
     const d = client.define({
       key: 'k',
       request: (_v: null) => ({ url: 'https://x', data: 1 }),
@@ -292,7 +281,6 @@ describe('configure', () => {
       }),
     ).toThrow(/maxVarsBytes/);
     expect(native.configure).not.toHaveBeenCalled();
-    // The first call's headers provider and vars cap still apply.
     await send.mutate({ s: 'a'.repeat(8) });
     const entry = native.enqueue.mock.calls.at(-1)![0];
     expect(entry.descriptor.headers).toEqual({ A: '1' });
@@ -562,7 +550,6 @@ describe('addListener', () => {
     );
     expect(native.ackEvents).not.toHaveBeenCalled();
 
-    // remove() drops both sources.
     subscription.remove();
     expect(native.__handlers.state).toEqual([]);
     state.mockClear();
@@ -604,7 +591,6 @@ describe('addListener', () => {
     fire('state', rows[0]);
     fire('settled', settled('e1'));
     await flush();
-    // Two subscriptions, two deliveries from each source.
     expect(state.mock.calls.filter(([e]) => e === rows[0])).toHaveLength(2);
     expect(
       state.mock.calls.filter(([e]) => e.reason === 'unhandled-key'),
@@ -615,7 +601,6 @@ describe('addListener', () => {
     fire('state', rows[0]);
     fire('settled', settled('e2'));
     await flush();
-    // The surviving subscription still gets both sources, once each.
     expect(state.mock.calls.filter(([e]) => e === rows[0])).toHaveLength(1);
     expect(
       state.mock.calls.filter(([e]) => e.reason === 'unhandled-key'),
@@ -765,7 +750,6 @@ describe('end to end', () => {
     });
     await flush();
     const { id } = native.enqueue.mock.calls.at(-1)![0];
-    // Native settles the entry before the enqueue promise resolves.
     fire('settled', {
       eventId: 'e1',
       id,
@@ -779,7 +763,6 @@ describe('end to end', () => {
     });
     resolveEnqueue(id);
     await pending;
-    // Delivery yields a macrotask after the enqueue promise; wait it out.
     await new Promise<void>((resolve) => setTimeout(resolve, 20));
     expect(order).toEqual([`caller ${id}`, `handler ${id}`]);
     expect(native.ackEvents).toHaveBeenCalledWith(['e1']);
@@ -807,8 +790,6 @@ describe('end to end', () => {
       ({ id }) => order.push(`caller ${id}`),
       (e: Error) => order.push(`rejected ${e.message}`),
     );
-    // Native stored the entry and settled it, but its enqueue answer is
-    // late, as when the native queue is busy with another chunked file.
     fake.emit.settled({
       eventId: 'e1',
       id: 'u1',
@@ -909,8 +890,6 @@ describe('onWarning', () => {
         throw new Error('handler failed');
       },
     });
-    // Each configure() replaces the full configuration, so the second call
-    // removes the sink.
     client.configure({ onWarning });
     client.configure({});
     await flush();
@@ -1002,7 +981,6 @@ describe('with a fake native', () => {
     );
     expect(event).toMatchObject({ url: 'https://x/3', method: 'PUT' });
     expect(fake.ackedEventIds).toEqual([event.eventId]);
-    // An acked completed outcome forgets the row.
     expect(client.getRequests()).toEqual([]);
     expect(native.enqueue).not.toHaveBeenCalled();
     expect(native.ackEvents).not.toHaveBeenCalled();
@@ -1038,7 +1016,6 @@ describe('with a fake native', () => {
       expect.objectContaining({ id, deliveries: 1 }),
     );
     expect(fake.ackedEventIds).toEqual([event.eventId]);
-    // An error row stays until cancel() or a same-id mutate().
     expect(client.getRequests({ id })).toEqual([
       expect.objectContaining({ state: 'error' }),
     ]);
@@ -1074,8 +1051,6 @@ describe('with a fake native', () => {
 });
 
 describe('a definition that arrives after configure()', () => {
-  // A lazily loaded module can run its define() after configure(). These
-  // outcomes come from an earlier session, so this one replays them.
   const NOT_LISTED = /is not in configure\(\{ definitions \}\)/;
   const request = (_v: null) => ({ url: 'https://x' });
   let warn: jest.SpyInstance;
@@ -1088,10 +1063,6 @@ describe('a definition that arrives after configure()', () => {
     warn.mockRestore();
   });
 
-  /**
-   * Queues an entry of `key` through a client that never configures, as an
-   * earlier session did. No listener exists, so settle() only journals.
-   */
   const queuedEarlier = async (
     fake: ReturnType<typeof createFakeNative>,
     key: string,
@@ -1150,7 +1121,6 @@ describe('a definition that arrives after configure()', () => {
     client.define({
       key: 'late',
       request,
-      // The first handler is slow. The second must still wait for it.
       onError: async () => {
         await new Promise<void>((resolve) => setTimeout(resolve, 20));
         order.push('error');
@@ -1194,7 +1164,6 @@ describe('a definition that arrives after configure()', () => {
     client.configure({});
     await flush();
 
-    // A hot reload runs the module's define() again.
     const replaced = jest.fn();
     const current = jest.fn();
     client.define({ key: 'late', request, onSuccess: replaced });
@@ -1223,10 +1192,8 @@ describe('a definition that arrives after configure()', () => {
     });
     await acked;
     expect(onSuccess).toHaveBeenCalledTimes(1);
-    // The list stays on the JS side.
     expect(fake.calls.configure).toEqual([{ notificationTitle: 'Up' }]);
 
-    // A hot reload of a listed key replaces it without the list warning.
     client.define({ key: 'ping', request });
     expect(notListedWarnings()).toEqual([]);
     const { id: pingId } = await ping.mutate();
@@ -1275,7 +1242,6 @@ describe('a definition that arrives after configure()', () => {
     client.configure({});
     await flush();
 
-    // On a settled entry, native forgets the row and its outcomes.
     await client.cancel(id);
     expect(await fake.getUnacknowledgedEvents()).toEqual([]);
     const onSuccess = jest.fn();
@@ -1290,7 +1256,6 @@ describe('a definition that arrives after configure()', () => {
     const fake = createFakeNative({ ackTimeoutMs: 100 });
     const id = await queuedEarlier(fake, 'late');
     const acked = fake.settle(id, { kind: 'completed' });
-    // Native's answer to cancel() waits until the test lets it go.
     let answer!: () => void;
     const answered = new Promise<void>((resolve) => {
       answer = resolve;
@@ -1441,7 +1406,6 @@ describe('late definitions with onWarning and the row cache', () => {
     expect(client.getCachedRequests({ id, includeCancelled: true })).toEqual(
       [],
     );
-    // The cancel dropped the outcome, so no ack ever comes.
     await expect(acked).rejects.toThrow(/was not acknowledged/);
     expect(fake.ackedEventIds).toEqual([]);
     subscription.remove();

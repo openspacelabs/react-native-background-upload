@@ -2,13 +2,6 @@ package ai.openspace.backgroundupload
 
 import com.facebook.react.bridge.WritableMap
 
-/**
- * One HTTP attempt, before the library interprets it. Live only: never
- * journaled. [outcome] is `completed` when the response is accepted and
- * `error` otherwise, so a 401 is `error` with httpCode 401 even though the
- * entry parks. A transport failure is `error` with its own errorKind. Pause,
- * cancel, supersede, and a system stop emit no attempt event.
- */
 data class AttemptEvent(
   val id: String,
   val key: String,

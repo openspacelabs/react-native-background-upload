@@ -1,6 +1,3 @@
-// The fake must load without react-native, so a Jest factory that mocks
-// react-native can require it. This factory fails the suite if anything
-// requires react-native at runtime.
 jest.mock('react-native', () => {
   throw new Error('testing.ts must not load react-native at runtime');
 });
@@ -618,7 +615,6 @@ describe('holdNext', () => {
     await expect(pending).resolves.toBe('a');
     expect(fake.entries).toHaveLength(1);
     expect(states).toHaveBeenCalledTimes(1);
-    // Only the next call is held.
     await expect(fake.enqueue(entry({ id: 'b' }))).resolves.toBe('b');
   });
 
@@ -634,7 +630,6 @@ describe('holdNext', () => {
     expect(await peek(third)).toBe('pending');
     expect(fake.entries).toEqual([]);
     release();
-    // The held call runs first, so it takes the queued failure.
     await expect(first).rejects.toMatchObject({ code: 'E_STORAGE' });
     await expect(second).resolves.toBe('b');
     await expect(third).resolves.toBe('c');
@@ -661,7 +656,6 @@ describe('holdNext', () => {
     const releaseSecond = fake.holdNext('enqueue');
     const first = fake.enqueue(entry({ id: 'a' }));
     const second = fake.enqueue(entry({ id: 'b' }));
-    // The second call is released but still waits behind the first.
     releaseSecond();
     await flush();
     expect(await peek(second)).toBe('pending');

@@ -4,13 +4,6 @@ import android.content.Context
 import com.facebook.react.bridge.ReadableMap
 import com.google.gson.Gson
 
-/**
- * The text and the identity of the upload progress notification. JS sets it
- * one time with `configure()`. The class writes it to SharedPreferences. Thus a
- * worker that WorkManager relaunches — with no JS, possibly in a process where
- * React never initialized — shows the same text. Each field falls back to a
- * library default. Thus uploads work when `configure()` was never called.
- */
 data class NotificationConfig(
   val notificationId: String,
   val notificationTitle: String,
@@ -18,8 +11,6 @@ data class NotificationConfig(
   val notificationTitleNoWifi: String,
   val notificationChannel: String,
 ) {
-  // The id given to NotificationManager. All uploads share the configured id.
-  // Thus they share one notification, and its progress bar is the total.
   val systemNotificationId get() = notificationId.hashCode()
 
   companion object {
@@ -50,10 +41,6 @@ data class NotificationConfig(
         ?: DEFAULTS.notificationChannel,
     )
 
-    // Gson does not use the constructor. Thus a blob from a build with
-    // different fields, or a corrupt blob, can make a non-null field null.
-    // Each field falls back alone. A bad blob must give default text. It must
-    // never crash a worker.
     @Suppress("SENSELESS_COMPARISON")
     fun fromJson(json: String?): NotificationConfig {
       val parsed = json?.let {

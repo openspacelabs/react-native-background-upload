@@ -1,20 +1,14 @@
 import Foundation
 
-/// The retry policy after every override is applied. Defaults are the spec's
-/// table: base 1 s, max 2 h, jitter 0.2, exempt [404].
-/// Not Codable on purpose: only the overrides are persisted. The resolved
-/// policy is rebuilt from them, so its defaults can change between releases.
 struct RetryPolicy: Equatable {
   var baseMs: Double
   var maxMs: Double
   var jitter: Double
   var exempt: [Int]
-  /// Checked after `accept` and before `exempt`. A matched rule decides even past its cap.
   var transient: [UploadOutcome.TransientRule] = []
 
   static let defaults = RetryPolicy(baseMs: 1_000, maxMs: 7_200_000, jitter: 0.2, exempt: [404], transient: [])
 
-  /// Applies the overrides in order. A later override wins, field by field.
   static func resolve(_ overrides: [RetryOverride?]) -> RetryPolicy {
     var p = defaults
     for o in overrides.compactMap({ $0 }) {
@@ -28,11 +22,6 @@ struct RetryPolicy: Equatable {
   }
 }
 
-/// A partial retry policy, as `configure({ retry })` or `descriptor.retry`
-/// sends it: `{ backoff?: { baseMs, maxMs, jitter }, terminalHttp?: { exempt },
-/// transient?: [{ status, bodyIncludes?, maxRetries? }] }`. Each field is
-/// optional, because JS checks names, not presence. A value saved before
-/// `transient` existed decodes it as nil.
 struct RetryOverride: Codable, Equatable {
   var baseMs: Double?
   var maxMs: Double?
@@ -54,23 +43,15 @@ struct RetryOverride: Codable, Equatable {
   }
 }
 
-/// Queue-wide settings, persisted as `settings.json` in the queue directory.
 struct QueueSettings: Codable, Equatable {
   var wifiOnly = false
-  /// The global pause gate: pause() / resume() with no keys.
   var paused = false
-  /// Keys paused by pause({ keys }). An entry is paused when the gate is on
-  /// or its key is in this set.
   var pausedKeys: Set<String> = []
-  /// Bumped by every updateHeaders(). An attempt records the value it was
-  /// issued under; a 401/403 from an older value re-issues instead of parking.
   var headerGeneration = 0
   var retry: RetryOverride?
 
   init() {}
 
-  // Every field is optional on decode, so a settings file from an older build
-  // (or a newer one) still loads.
   init(from decoder: Decoder) throws {
     let c = try decoder.container(keyedBy: CodingKeys.self)
     wifiOnly = try c.decodeIfPresent(Bool.self, forKey: .wifiOnly) ?? false
@@ -80,15 +61,10 @@ struct QueueSettings: Codable, Equatable {
     retry = try c.decodeIfPresent(RetryOverride.self, forKey: .retry)
   }
 
-  /// true when either scope pauses entries of `key`.
   func isPaused(_ key: String) -> Bool { paused || pausedKeys.contains(key) }
 
-  /// The queue setting unless the entry pins its own.
   func wifiOnly(_ entryWifiOnly: Bool?) -> Bool { entryWifiOnly ?? wifiOnly }
 
-  /// configure(options). iOS reads `retry` only. `lifetimeMs` is ignored:
-  /// the library never expires a request. The notification keys are
-  /// Android's.
   mutating func apply(configure options: [String: Any]) {
     retry = RetryOverride.parse(options["retry"])
   }

@@ -7,19 +7,6 @@ import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.net.URI
 
-/**
- * Turns the EnqueueEntry `{ id, key, varsJson, descriptor }` into Kotlin
- * values. JS has already validated the descriptor. Native checks only what
- * it needs to run, and rejects anything else with E_INVALID.
- *
- * `varsJson` and `descriptor.dataJson` are JSON text. They cross as strings
- * because React Native on iOS drops object keys whose value is null. Native
- * keeps the text as it came: it is the body that goes out. A dataJson of
- * "null" is the JSON body null, a real body.
- *
- * A descriptor may still carry `expiresAt`. Native ignores it: the library
- * never expires a request.
- */
 object EntryParsing {
   class InvalidEntryException(message: String) : IllegalArgumentException(message)
 
@@ -50,7 +37,6 @@ object EntryParsing {
     if (url == null && parts == null) invalid("url is required unless parts is set")
     url?.let { requireHttpUrl(it, "url") }
 
-    // An old JS layer would send `data`. Ignoring it would send no body.
     if (d.isSet("data")) invalid("data crosses as dataJson")
     val dataJson = if (d.isSet("dataJson")) {
       val text = d.string("dataJson") ?: invalid("dataJson must be a string")
@@ -86,12 +72,6 @@ object EntryParsing {
     )
   }
 
-  /**
-   * pause/resume scope `{ keys?: string[] }`. A null scope or a scope with
-   * no keys is the whole queue (null comes from a caller that sent no
-   * argument). A keys field that is not a list of non-empty strings is
-   * refused: dropping it would widen the scope to the whole queue.
-   */
   fun scopeKeys(scope: ReadableMap?): List<String>? {
     if (scope == null || !scope.hasKey("keys")) return null
     val arr = scope.array("keys") ?: invalid("scope.keys must be an array of strings")
@@ -101,11 +81,9 @@ object EntryParsing {
     }
   }
 
-  /** updateHeaders(patch): the header map, checked the same way as a descriptor's. */
   fun headerPatch(patch: ReadableMap): Map<String, String> =
     parseHeaderMap(patch).also { requireValidHeaders(it, "updateHeaders") }
 
-  /** `file:///a%20b` → `/a b`. A plain path is returned as it is. */
   fun stripFileScheme(path: String): String {
     if (!path.startsWith("file://")) return path
     return runCatching { URI(path).path }.getOrNull() ?: path.removePrefix("file://")
@@ -172,7 +150,6 @@ object EntryParsing {
     }
   }
 
-  /** Header values keep their text. A number is written as JSON would write it. */
   internal fun parseHeaderMap(map: ReadableMap?): Map<String, String> {
     if (map == null) return mapOf()
     val out = LinkedHashMap<String, String>()
@@ -190,25 +167,15 @@ object EntryParsing {
     if (url.toHttpUrlOrNull() == null) invalid("$where is not an http(s) url: $url")
   }
 
-  /**
-   * OkHttp throws on a header name or value it can not send. Check it here,
-   * so the error is an enqueue rejection and not a failure at attempt time.
-   * The message names the header and the offset only: a value can be a
-   * credential, and OkHttp's own message would print it.
-   */
   internal fun requireValidHeaders(headers: Map<String, String>, where: String) {
     headers.forEach { (name, value) ->
-      // OkHttp's rules: a name is 1+ chars in 0x21..0x7e; a value is tab or 0x20..0x7e.
       if (name.isEmpty()) invalid("$where: a header name is empty")
       name.indexOfFirst { it !in '\u0021'..'\u007e' }.takeIf { it >= 0 }?.let { i ->
-        // Only the valid part before the offset: the rest could be a value
-        // pasted into the name.
         invalid("$where: the header name that starts '${name.take(i)}' has an invalid character at offset $i")
       }
       value.indexOfFirst { it != '\t' && it !in '\u0020'..'\u007e' }.takeIf { it >= 0 }?.let { i ->
         invalid("$where: the value of header '$name' has an invalid character at offset $i")
       }
-      // A backstop for any rule OkHttp adds later. Its message is not used.
       try {
         Headers.Builder().add(name, value)
       } catch (e: IllegalArgumentException) {

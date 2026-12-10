@@ -1,7 +1,6 @@
 import XCTest
 @testable import RNBGUCore
 
-/// State transitions of simple (one-body) entries, over the fake transport.
 final class CoordinatorSimpleTests: XCTestCase {
   private var h: Harness!
 
@@ -18,8 +17,6 @@ final class CoordinatorSimpleTests: XCTestCase {
     XCTAssertEqual(h.transport.live.count, 1, file: file, line: line)
     return h.transport.live.last!
   }
-
-  // MARK: - Create and complete
 
   func testEnqueueWritesAheadThenIssues() throws {
     XCTAssertEqual(try h.enqueue(h.dataRaw(id: "a", headers: ["Authorization": "t1"])).get(), "a")
@@ -63,7 +60,7 @@ final class CoordinatorSimpleTests: XCTestCase {
     h.ack([eventId, "unknown"])
     XCTAssertNil(h.row("a"))
     XCTAssertFalse(FileIO.exists(h.store.dir("a")), "row and bytes go after the ack")
-    h.ack([eventId]) // idempotent
+    h.ack([eventId])
   }
 
   func testUnacknowledgedCountsDeliveries() throws {
@@ -74,18 +71,16 @@ final class CoordinatorSimpleTests: XCTestCase {
   }
 
   func testSettleWithNoListenerIsJournaledAtZeroAndTheFirstDrainReturnsOne() throws {
-    h.sink.listening = false // headless: no JS listener yet
+    h.sink.listening = false
     _ = try h.enqueue(h.dataRaw(id: "a")).get()
     h.complete(onlyTask())
     XCTAssertTrue(h.sink.settled.isEmpty, "not emitted live")
     let eventId = try XCTUnwrap(h.journal.unacknowledged().first?.eventId)
     XCTAssertEqual(h.journal.load(eventId)?.deliveries, 0)
-    // Rule 7 with no listener: nothing emitted, nothing counted.
     _ = try h.enqueue(h.dataRaw(id: "a")).get()
     XCTAssertTrue(h.sink.settled.isEmpty)
     XCTAssertEqual(h.journal.load(eventId)?.deliveries, 0)
     XCTAssertEqual(h.unacknowledged().first?["deliveries"] as? Int, 1, "the first delivery")
-    // The drain marks the listener: the next settle goes out live at 1.
     _ = try h.enqueue(h.dataRaw(id: "b")).get()
     h.complete(onlyTask())
     XCTAssertEqual(h.sink.settled.last?["id"] as? String, "b")
@@ -102,8 +97,6 @@ final class CoordinatorSimpleTests: XCTestCase {
     XCTAssertEqual(h.coordinator.pendingJournal.values.first?.deliveries, 0)
     XCTAssertEqual(h.unacknowledged().first?["deliveries"] as? Int, 1)
   }
-
-  // MARK: - Same-id rules
 
   func testRule7CompletedUnackedReemitsWithoutRunning() throws {
     _ = try h.enqueue(h.dataRaw(id: "a")).get()
@@ -133,7 +126,7 @@ final class CoordinatorSimpleTests: XCTestCase {
       return XCTFail("a new url on a running entry")
     }
     XCTAssertEqual(e.code, "E_RUNNING")
-    h.complete(onlyTask(), status: 503) // now waiting, not running
+    h.complete(onlyTask(), status: 503)
     _ = try h.enqueue(h.dataRaw(id: "a", extra: ["method": "PUT"])).get()
     let entry = try XCTUnwrap(h.entry("a"))
     XCTAssertEqual(entry.generation, 2, "replaced, not resumed")
@@ -181,7 +174,6 @@ final class CoordinatorSimpleTests: XCTestCase {
     XCTAssertFalse(FileIO.exists(h.store.fileURL("a", oldBody)), "the old body is deleted after the save")
     let fresh = onlyTask()
     XCTAssertEqual(try String(contentsOf: fresh.file!), #"{"x":2}"#)
-    // The superseded task's cancel callback produces nothing.
     let attempts = h.sink.attempts.count
     h.deliverCancel(delayed)
     XCTAssertEqual(h.sink.attempts.count, attempts)
@@ -224,12 +216,9 @@ final class CoordinatorSimpleTests: XCTestCase {
     XCTAssertEqual(bad.code, "E_INVALID", "no varsJson")
   }
 
-  // MARK: - Cancel
-
   func testFailedEntrySaveDeletesTheStagedCopyAndKeepsTheSource() throws {
     let src = h.root.appendingPathComponent("photo.jpg")
     writeFile(src, bytes: 20)
-    // A non-empty directory where entry.json goes: the save fails.
     let blocker = h.store.fileURL("f", QueueStore.entryName)
     writeFile(blocker.appendingPathComponent("x"), "x")
     guard case .failure(let rejected) = h.enqueue(h.raw(id: "f", descriptor: [
@@ -269,7 +258,6 @@ final class CoordinatorSimpleTests: XCTestCase {
     XCTAssertFalse(FileIO.exists(h.store.dir("unknown")))
   }
 
-  /// True when cancel resolved; a rejection or no answer is false.
   private func cancelResolves(_ id: String) -> Bool {
     var resolved = false
     h.coordinator.cancel(id, resolve: { resolved = true }, reject: { _, _ in })
@@ -396,8 +384,6 @@ final class CoordinatorSimpleTests: XCTestCase {
     XCTAssertTrue(h.store.setAsideDirectories().isEmpty, "nothing left aside")
   }
 
-  // MARK: - Retry and backoff
-
   func testTransientSchedulesADelayedTask() throws {
     _ = try h.enqueue(h.dataRaw(id: "a")).get()
     h.complete(onlyTask(), status: 503)
@@ -410,7 +396,6 @@ final class CoordinatorSimpleTests: XCTestCase {
     let retry = onlyTask()
     XCTAssertEqual(retry.beginAt, Date(timeIntervalSince1970: (h.clock + 1_000) / 1000))
     XCTAssertEqual(e.attempts, 2)
-    // The daemon begins the retry once its delay has passed.
     h.advance(1_000)
     h.complete(retry, status: 503)
     XCTAssertEqual(h.entry("a")?.nextAttemptAt, h.clock + 2_000, "backoff doubles")
@@ -459,15 +444,8 @@ final class CoordinatorSimpleTests: XCTestCase {
     XCTAssertNotNil(onlyTask().beginAt)
   }
 
-  // MARK: - Delayed tasks that never reach the daemon
-
-  /// NSURLErrorDomain -1, as nsurlsessiond reports a connection it refused.
   private let refused = NSError(domain: NSURLErrorDomain, code: NSURLErrorUnknown)
 
-  /// What a simulator build with no entitlements sees: nsurlsessiond refuses
-  /// the app's connection, so every task ends at once with -1, no response
-  /// and no byte sent. Fails when one refusal makes another task at once,
-  /// over and over.
   private func refuseEveryTask(file: StaticString = #filePath, line: UInt = #line) {
     var count = 0
     while let task = h.transport.live.first {
@@ -479,11 +457,10 @@ final class CoordinatorSimpleTests: XCTestCase {
 
   func testRefusedTasksRetryAtTheBackoffRateNotInATightLoop() throws {
     _ = try h.enqueue(h.dataRaw(id: "a")).get()
-    for _ in 0..<100 { // 10 s in steps of 100 ms
+    for _ in 0..<100 {
       refuseEveryTask()
       h.advance(100)
     }
-    // Attempts at 0, 1, 3 and 7 s (backoff 1, 2 and 4 s). The fifth waits for 15 s.
     XCTAssertEqual(h.sink.attempts.count, 4)
     XCTAssertEqual(h.entry("a")?.attempts, 5)
     XCTAssertEqual(h.transport.created.count, 8, "each retry: the refused delayed task, then its re-issue")
@@ -521,10 +498,6 @@ final class CoordinatorSimpleTests: XCTestCase {
     XCTAssertEqual(onlyTask().beginAt, Date(timeIntervalSince1970: (h.clock + 2_000) / 1000))
   }
 
-  /// A task that sent bytes or got a response reached the daemon, even if
-  /// it ended before its begin date (a clock that moved). It counts. The
-  /// floor holds its successor's task back for baseMs; the begin date keeps
-  /// the backoff.
   func testADelayedTaskThatRanCountsEvenBeforeItsBeginDate() throws {
     for ran in ["bytes", "response"] {
       h = Harness()
@@ -547,11 +520,6 @@ final class CoordinatorSimpleTests: XCTestCase {
       XCTAssertEqual(onlyTask().beginAt, Date(timeIntervalSince1970: (start + 2_000) / 1000), ran)
     }
   }
-
-  // MARK: - No deadline
-
-  // The library never expires a request. A descriptor may still carry
-  // `expiresAt`; native ignores it.
 
   func testAnEntryWithAPastExpiresAtIsSent() throws {
     _ = try h.enqueue(h.dataRaw(id: "a", extra: ["expiresAt": h.clock - 1])).get()
@@ -587,13 +555,10 @@ final class CoordinatorSimpleTests: XCTestCase {
     XCTAssertTrue(h.sink.settled.isEmpty)
   }
 
-  /// A parked entry has no retry of its own. With no deadline it waits
-  /// until the app pushes headers, calls mutate() with the same id, or
-  /// cancels it.
   func testAParkedEntryPastExpiresAtStaysParkedUntilNewHeaders() throws {
     _ = try h.enqueue(h.dataRaw(id: "a", extra: ["expiresAt": h.clock + 60_000])).get()
     let task = onlyTask()
-    h.advance(60_200) // passes while running
+    h.advance(60_200)
     h.complete(task, status: 401)
     XCTAssertEqual(h.entry("a")?.state, .awaitingAuth)
     h.advance(2 * 86_400_000)
@@ -620,9 +585,6 @@ final class CoordinatorSimpleTests: XCTestCase {
     XCTAssertEqual(h.entry("b")?.state, .awaitingAuth, "a parked entry goes back to its park")
     XCTAssertTrue(h.sink.settled.isEmpty)
   }
-
-  // An entry an earlier version stored keeps its expiresAt until it is
-  // queued again. These tests write a past one into the stored entry.
 
   func testAStoredPastExpiresAtDoesNotEndTheBackoff() throws {
     _ = try h.enqueue(h.dataRaw(id: "a")).get()
@@ -656,9 +618,6 @@ final class CoordinatorSimpleTests: XCTestCase {
     XCTAssertTrue(h.sink.settled.isEmpty)
   }
 
-  /// A new entry, and an entry queued again by a same-id call, stores the
-  /// largest JS Date. 10.0.0 to 11.3.0 never reach it, so an app that goes
-  /// back to one of them does not expire the entry.
   func testNewAndRequeuedEntriesStoreAnExpiresAtOlderVersionsNeverReach() throws {
     func stored(_ id: String) -> Double? { h.store.load(id)?.expiresAt }
     _ = try h.enqueue(h.dataRaw(id: "a", extra: ["expiresAt": h.clock - 1])).get()
@@ -682,8 +641,6 @@ final class CoordinatorSimpleTests: XCTestCase {
     XCTAssertEqual(stored("a"), QueueEntry.noDeadline, "a different body")
   }
 
-  /// An `expired` outcome that 11.3.0 journaled and the app has not acked
-  /// is delivered as it was.
   func testAStoredExpiredOutcomeIsDelivered() throws {
     _ = try h.enqueue(h.dataRaw(id: "a")).get()
     h.queue.sync {
@@ -714,12 +671,9 @@ final class CoordinatorSimpleTests: XCTestCase {
     XCTAssertEqual(h.sink.attempts.last?["errorKind"] as? String, "file")
   }
 
-  // The session raises an exception for a file it cannot open. The
-  // transport turns it into an error; these check what the queue does next.
-
   func testSessionCannotOpenAMissingBodySettlesFile() throws {
     h.transport.failUpload = { file in
-      try? FileManager.default.removeItem(at: file) // deleted after the check
+      try? FileManager.default.removeItem(at: file)
       return NSError(domain: NSURLErrorDomain, code: NSURLErrorCannotOpenFile)
     }
     _ = try h.enqueue(h.dataRaw(id: "a")).get()
@@ -757,8 +711,6 @@ final class CoordinatorSimpleTests: XCTestCase {
     h.complete(h.transport.live.last!, status: 404)
     XCTAssertEqual(h.entry("b")?.state, .error)
   }
-
-  // MARK: - Transient rules
 
   private let bodyStoppedRules: [String: Any] =
     ["retry": ["transient": [["status": 400, "bodyIncludes": "Bad Request", "maxRetries": 2]]]]
@@ -828,7 +780,6 @@ final class CoordinatorSimpleTests: XCTestCase {
     XCTAssertNil(h.entry("a")?.transientHitsByRule, "a same-id mutate on a settled entry resets the count")
   }
 
-  /// Sets the stored and in-memory counts of a live entry, as an earlier run would have left them.
   private func seedHits(_ id: String, _ hits: [String: Int]) throws {
     try h.queue.sync {
       var e = try XCTUnwrap(h.entry(id))
@@ -887,22 +838,19 @@ final class CoordinatorSimpleTests: XCTestCase {
     _ = try h.enqueue(h.dataRaw(id: "a")).get()
     h.complete(onlyTask(), status: 400, body: bodyStopped)
     XCTAssertEqual(h.store.load("a")?.transientHitsByRule, ["400|Bad Request": 1], "persisted")
-    // A new process over the same disk, with no task left in the daemon.
     let second = Harness(root: h.root)
     second.boot()
-    second.advance(Double(QueueCoordinator.graceMs)) // a replay of the lost task may be pending
+    second.advance(Double(QueueCoordinator.graceMs))
     XCTAssertEqual(second.entry("a")?.transientHitsByRule, ["400|Bad Request": 1])
     second.complete(try XCTUnwrap(second.transport.live.last), status: 400, body: bodyStopped)
     XCTAssertEqual(second.entry("a")?.state, .queued)
     let third = Harness(root: h.root)
     third.boot()
-    third.advance(Double(QueueCoordinator.graceMs)) // a replay of the lost task may be pending
+    third.advance(Double(QueueCoordinator.graceMs))
     XCTAssertEqual(third.entry("a")?.transientHitsByRule, ["400|Bad Request": 2])
     third.complete(try XCTUnwrap(third.transport.live.last), status: 400, body: bodyStopped)
     XCTAssertEqual(third.entry("a")?.state, .error, "the third matching response is past the cap of 2")
   }
-
-  // MARK: - Auth
 
   func testAuthParksAndUpdateHeadersResumes() throws {
     _ = try h.enqueue(h.dataRaw(id: "a", headers: ["Authorization": "expired"])).get()
@@ -940,8 +888,6 @@ final class CoordinatorSimpleTests: XCTestCase {
     XCTAssertNil(second.beginAt, "no backoff")
   }
 
-  // MARK: - Pause, resume, wifi
-
   func testPauseProducesNoOutcomeAndResumeReissues() throws {
     _ = try h.enqueue(h.dataRaw(id: "a")).get()
     let task = onlyTask()
@@ -952,7 +898,6 @@ final class CoordinatorSimpleTests: XCTestCase {
     h.deliverCancel(task)
     XCTAssertTrue(h.sink.settled.isEmpty)
     XCTAssertEqual(h.sink.attempts.count, 0)
-    // A new enqueue while paused is created paused and issues nothing.
     _ = try h.enqueue(h.dataRaw(id: "b")).get()
     XCTAssertEqual(h.entry("b")?.state, .paused)
     XCTAssertTrue(h.transport.live.isEmpty)
@@ -983,7 +928,7 @@ final class CoordinatorSimpleTests: XCTestCase {
     _ = try h.enqueue(h.dataRaw(id: "a")).get()
     let task = onlyTask()
     h.pause()
-    h.complete(task, status: 200) // the response landed before the cancel took effect
+    h.complete(task, status: 200)
     XCTAssertEqual(h.entry("a")?.state, .completed)
   }
 
@@ -1024,8 +969,6 @@ final class CoordinatorSimpleTests: XCTestCase {
                  "same ordinal, but replaced")
     XCTAssertEqual(h.entry("a")?.state, .queued)
   }
-
-  // MARK: - Per-entry wifiOnly
 
   private func liveTask(_ id: String) -> FakeTask? {
     h.transport.live.first { $0.taskDescription?.contains("\"\(id)\"") == true }
@@ -1073,8 +1016,6 @@ final class CoordinatorSimpleTests: XCTestCase {
     XCTAssertNil(h.entry("a")?.wifiOnly)
     XCTAssertEqual(liveTask("a")?.wifiOnly, false, "the retry re-issued under the queue setting")
   }
-
-  // MARK: - Key-scoped pause
 
   func testKeyPauseStopsOnlyThatKeyAndItsFutureEntries() throws {
     _ = try h.enqueue(h.dataRaw(id: "cap", key: "capture")).get()
@@ -1217,7 +1158,6 @@ final class CoordinatorSimpleTests: XCTestCase {
   func testRelaunchMatchesRowsThatAPauseDidNotReach() throws {
     _ = try h.enqueue(h.dataRaw(id: "cap", key: "capture")).get()
     let task = try XCTUnwrap(liveTask("cap"))
-    // A crash after the settings save, before the entry save.
     var s = h.store.loadSettings()
     s.pausedKeys = ["capture"]
     try h.store.saveSettings(s)
@@ -1227,8 +1167,6 @@ final class CoordinatorSimpleTests: XCTestCase {
     XCTAssertTrue(task.cancelled)
     XCTAssertTrue(h.transport.live.isEmpty)
   }
-
-  // MARK: - Write-ahead failures
 
   func testFailedAttemptSaveCreatesNoTaskAndIssuesAfterABackoff() throws {
     _ = try h.enqueue(h.dataRaw(id: "a")).get()
@@ -1247,8 +1185,6 @@ final class CoordinatorSimpleTests: XCTestCase {
     XCTAssertEqual(h.store.load("a")?.attempts, 2)
     XCTAssertEqual(h.store.load("a")?.lastRequestId, retry.header("X-Request-Id"))
   }
-
-  // MARK: - Outcomes whose journal file is missing
 
   func testFailedJournalWriteStillEmitsAndTheAckForgets() throws {
     _ = try h.enqueue(h.dataRaw(id: "a")).get()
@@ -1270,7 +1206,7 @@ final class CoordinatorSimpleTests: XCTestCase {
     setReadOnly(h.journal.root, true)
     h.complete(onlyTask())
     let eventId = try XCTUnwrap(h.sink.settled.last?["eventId"] as? String)
-    h.advance(Double(QueueCoordinator.journalRetryMs)) // still read-only: waits twice as long
+    h.advance(Double(QueueCoordinator.journalRetryMs))
     XCTAssertNil(h.journal.load(eventId))
     setReadOnly(h.journal.root, false)
     h.advance(Double(QueueCoordinator.journalRetryMs * 2))
@@ -1285,7 +1221,6 @@ final class CoordinatorSimpleTests: XCTestCase {
     h.cancel("gone")
     _ = try h.enqueue(h.dataRaw(id: "bad")).get()
     h.complete(h.transport.live.last!, status: 400)
-    // A crash between the ack's delete and the forget, for each row.
     h.journal.ack(h.sink.settled.compactMap { $0["eventId"] as? String })
     h.relaunch()
     h.boot()
@@ -1299,7 +1234,7 @@ final class CoordinatorSimpleTests: XCTestCase {
     _ = try h.enqueue(h.dataRaw(id: "a")).get()
     h.complete(onlyTask())
     let eventId = try XCTUnwrap(h.sink.settled.last?["eventId"] as? String)
-    h.journal.ack([eventId]) // the file is gone, as a prune would leave it
+    h.journal.ack([eventId])
     h.ack([eventId])
     XCTAssertNil(h.row("a"))
   }
@@ -1362,8 +1297,6 @@ final class CoordinatorSimpleTests: XCTestCase {
     h.complete(retry, status: 400)
     XCTAssertEqual(h.sink.settled.last?["bytesSent"] as? Int64, 5, "the failed attempt's live bytes")
   }
-
-  // MARK: - Rows  // MARK: - Rows
 
   func testGetRequestsRows() throws {
     _ = try h.enqueue(h.dataRaw(id: "a")).get()

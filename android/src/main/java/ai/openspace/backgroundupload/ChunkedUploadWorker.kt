@@ -6,24 +6,10 @@ import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 
-/** The WorkManager class for a chunked entry. The run is [EntryWorker]'s. */
 class ChunkedUploadWorker(context: Context, params: WorkerParameters) : EntryWorker(context, params)
 
-/**
- * The parts of one chunked entry, at most [ChunkedEngine.WINDOW] at a time,
- * each part through the shared 4-request semaphore. One logical entry has
- * one progress stream (byte-weighted) and one outcome: completed only when
- * every part is accepted.
- *
- * Each part runs [EntryRun.attempt] until a verdict ends it.
- * Per part: accepted → persist the flag; auth → the whole entry parks (the
- * sibling parts stop); transient → a short backoff waits in the part while
- * the siblings go on, a long one releases the whole worker (accepted parts
- * are kept); terminal → the entry fails with that part's index.
- */
 internal class ChunkedTransfer(private val run: EntryRun) {
 
-  /** A terminal part failure. Not a CancellationException, so it stops the sibling parts. */
   private class PartFailed(val settlement: Settlement.Failed) : Exception(settlement.message)
 
   private val partSent = ConcurrentHashMap<Int, Long>()
@@ -39,7 +25,6 @@ internal class ChunkedTransfer(private val run: EntryRun) {
     val parts = d0.parts!!
     lastAcceptedUrl = parts.lastOrNull { it.accepted }?.url
     val pending = ChunkedParts.pendingIndexes(parts)
-    // A run over an all-accepted entry that has not settled yet.
     if (pending.isEmpty()) return Settlement.Completed(null, lastAcceptedUrl ?: d0.reportUrl, d0.method)
     val blob = run.store.bodyFile(start)
     if (blob == null || !blob.exists()) {
@@ -54,8 +39,6 @@ internal class ChunkedTransfer(private val run: EntryRun) {
     } catch (failed: PartFailed) {
       return failed.settlement
     }
-    // Every executor returned, and an executor returns only when its part was
-    // accepted: the server's auto-publish condition.
     return Settlement.Completed(null, lastAcceptedUrl ?: d0.reportUrl, d0.method)
   }
 
@@ -67,8 +50,6 @@ internal class ChunkedTransfer(private val run: EntryRun) {
       val stored = latest.descriptor!!.parts!![index]
       if (stored.accepted) return
 
-      // A range past EOF can never be sent. length() is 0 for a missing file;
-      // that case falls through to the attempt, which classifies it as file.
       val blobLength = runCatching { blob.length() }.getOrDefault(0L)
       if (blobLength > 0L && stored.end > blobLength) {
         throw PartFailed(
@@ -89,8 +70,6 @@ internal class ChunkedTransfer(private val run: EntryRun) {
       )
       when (val r = a.result) {
         is EntryRun.AttemptResult.Accepted -> {
-          // No suspension before this save: the part may have landed as the
-          // run was stopped (see awaitLanded).
           markAccepted(index, a.entry.descriptor!!.parts!![index])
           return
         }
@@ -113,7 +92,6 @@ internal class ChunkedTransfer(private val run: EntryRun) {
   }
 
   private fun markAccepted(index: Int, part: Part) {
-    // Remembered here too, so a lost flag write does not re-send the part in this run.
     acceptedHere += index
     run.ops.markAccepted(run.entryId, run.generation, index)
     acceptedBytes.addAndGet(part.size)

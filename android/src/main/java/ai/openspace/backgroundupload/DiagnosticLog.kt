@@ -5,15 +5,6 @@ import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
 import java.io.File
 
-/**
- * The library's recent warnings, errors, and boot snapshots, kept on disk so
- * JS can read them on a later launch. A headless worker has no JS, and a
- * boot snapshot is written before JS subscribes, so a live event would lose
- * both. JS drains the log with takeDiagnostics().
- *
- * Holds the newest [MAX_RECORDS]. A write or read failure is swallowed: the
- * log must never break the queue that it reports on.
- */
 class DiagnosticLog(private val file: File) {
 
   data class Record(
@@ -44,7 +35,6 @@ class DiagnosticLog(private val file: File) {
     @Volatile
     private var instance: DiagnosticLog? = null
 
-    /** The shared log. The first call also points [Diag] at it. */
     fun get(context: Context): DiagnosticLog =
       instance ?: synchronized(this) {
         instance ?: DiagnosticLog(File(QueueStore.rootDir(context), "diagnostics.json"))
@@ -54,12 +44,10 @@ class DiagnosticLog(private val file: File) {
           }
       }
 
-    /** The error's class and message, without the stack: enough to group it. */
     fun describe(error: Throwable?): String? =
       error?.let { "${it.javaClass.name}: ${it.message ?: ""}".trimEnd(' ', ':') }
   }
 
-  // The file's records, read once. Every write goes through this instance.
   private var cached: List<Record>? = null
 
   private fun records(): List<Record> = cached ?: read().also { cached = it }
@@ -73,11 +61,6 @@ class DiagnosticLog(private val file: File) {
     }
   }
 
-  /**
-   * Appends [record] after removing the records of the same level and
-   * message that no drain has taken. A report written at every start then
-   * holds one slot, however many starts pass without a drain.
-   */
   @Synchronized
   fun replace(record: Record) {
     runCatching {
@@ -88,13 +71,11 @@ class DiagnosticLog(private val file: File) {
     }
   }
 
-  /** Every record, oldest first, then an empty log. */
   @Synchronized
   fun drain(): List<Record> {
     val records = records()
     cached = emptyList()
     if (records.isNotEmpty()) {
-      // A file that will not delete is emptied, so the next process does not report these again.
       runCatching { if (!file.delete()) AtomicFiles.writeText(file, "[]") }
     }
     return records
@@ -105,7 +86,6 @@ class DiagnosticLog(private val file: File) {
     return runCatching { gson.fromJson<List<Record>>(file.readText(), listType) }
       .getOrNull()
       .orEmpty()
-      // Gson does not run constructors, so a corrupt record can hold nulls.
       .filter {
         @Suppress("SENSELESS_COMPARISON")
         it != null && it.level != null && it.message != null

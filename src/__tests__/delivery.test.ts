@@ -8,9 +8,6 @@ const flush = async (rounds = 5): Promise<void> => {
   }
 };
 
-// Delivery yields one macrotask after a tracked mutate() settles, and Node
-// does not run a setTimeout(0) inside a few setImmediate rounds. The wait is
-// generous so a millisecond boundary between the two timers cannot reorder them.
 const tick = (): Promise<void> =>
   new Promise<void>((resolve) => setTimeout(resolve, 20));
 
@@ -210,9 +207,6 @@ describe('ordering against mutate()', () => {
   });
 
   it('runs the handler after every continuation on the mutate() promise, not just after enqueue', async () => {
-    // The registry registers trackMutate before mutate() awaits the same
-    // promise, and the caller awaits mutate() after that. Both reactions are
-    // microtasks that run before the handler.
     const order: string[] = [];
     const { start, emit, trackMutate } = setup({
       k: {
@@ -232,8 +226,6 @@ describe('ordering against mutate()', () => {
     emit(completed());
     enqueue.resolve('u1');
     await mutateResult;
-    // No flush between the resolve and this read: the caller's continuation
-    // has to run first on its own.
     await tick();
     expect(order).toEqual(['caller got u1', 'handler']);
   });
@@ -427,7 +419,6 @@ describe('release', () => {
     await flush();
     emit(completed({ eventId: 'first', key: 'late', vars: { n: 1 } }));
     await flush();
-    // The second outcome of the id waits on a same-id mutate() in its lane.
     const enqueue = deferred<string>();
     trackMutate('u1', enqueue.promise);
     emit(completed({ eventId: 'second', key: 'late', vars: { n: 2 } }));
@@ -451,8 +442,6 @@ describe('release', () => {
   });
 
   it('routes a held outcome before a newer outcome of its id and key when define() runs a few microtasks in', async () => {
-    // The newer outcome waits in the lane while the older one is held. A
-    // define() can run in any microtask of that wait. Try each depth.
     for (let depth = 0; depth < 12; depth++) {
       const definitions: Record<string, AnyDefinition> = {};
       const { start, emit, release, native } = setup(definitions);
@@ -575,8 +564,6 @@ describe('release', () => {
   });
 
   it('delivers the held outcomes of one id under two keys in define() order', async () => {
-    // A same-id mutate() from another definition gives one id outcomes
-    // under two keys. Order holds per key; the key defined first goes first.
     const definitions: Record<string, AnyDefinition> = {};
     const { start, emit, release, native } = setup(definitions);
     start();
@@ -868,9 +855,6 @@ describe('error', () => {
     expect(native.ackEvents).toHaveBeenCalledWith(['e1']);
   });
 
-  // The library no longer expires a request, but an outcome that an earlier
-  // version journaled and JS did not acknowledge still replays after the
-  // upgrade. It reaches onError as before.
   it('replays an expired outcome journaled by an earlier version to onError, then acks', async () => {
     const onError = jest.fn();
     const onSuccess = jest.fn();

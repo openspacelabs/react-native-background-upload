@@ -3,16 +3,6 @@ package ai.openspace.backgroundupload
 import java.io.IOException
 import java.util.UUID
 
-/**
- * Every transition that JS causes: enqueue, pause, resume, cancel,
- * setWifiOnly, updateHeaders, ack, and the boot sweep. [UploaderModule] calls
- * it from one single-thread executor, so these calls never overlap each other.
- * Workers change entries at the same time; every change here is inside the
- * store lock, so each one is atomic against them.
- *
- * Order of a change: journal (when there is an outcome), store, work
- * schedule, then events. Events go out after the store lock is released.
- */
 class QueueController(
   private val store: QueueStore,
   private val journal: EventJournal,
@@ -23,27 +13,12 @@ class QueueController(
   private val clock: () -> Long = System::currentTimeMillis,
 ) {
 
-  // MARK: - enqueue
-
   private class Enqueued(val entry: QueueEntry?, val reEmit: EventJournal.SettledRecord?)
 
-  /** A body staged before the store lock was taken, and the generation it was staged for. */
   private class PreStaged(val generation: Int, val staged: BodyStaging.Staged)
 
-  /** Test seam: runs between the staging outside the lock and the commit under it. */
   internal var afterPreStage: () -> Unit = {}
 
-  /**
-   * Persists the entry and every staged byte, then schedules it. Returns the
-   * id. Throws [QueueException] with E_RUNNING, E_FILE_MISSING, E_STORAGE, or
-   * E_INVALID.
-   *
-   * A copied body is staged before the store lock when the decision can not
-   * change meanwhile (see [EnqueueRules.preStageGeneration]), so a large
-   * copy does not block every worker transition. Under the lock the
-   * decision is made again; a staged body that no longer fits is deleted
-   * and the body is staged again under the lock.
-   */
   fun enqueue(p: EntryParsing.Parsed): String {
     val pre = preStage(p)
     var preUsed = false
@@ -74,14 +49,12 @@ class QueueController(
     return PreStaged(generation, staged)
   }
 
-  /** Deletes a pre-staged body that the commit did not use, unless the stored entry points at it. */
   private fun discard(id: String, pre: PreStaged) {
     val file = pre.staged.body.fileName?.let { java.io.File(store.entryDir(id), it) } ?: return
     val current = store.load(id)
     if (current == null || store.bodyFile(current) != file) file.delete()
   }
 
-  /** Runs under the store lock. [preStaged] returns the body staged outside the lock for a generation, if any. */
   private fun decideAndCommit(p: EntryParsing.Parsed, preStaged: (generation: Int) -> BodyStaging.Staged?): Enqueued {
     val existing = store.load(p.id)
     val v9 = v9ManifestFor(existing, p.id)
@@ -93,7 +66,6 @@ class QueueController(
         QueueException.E_RUNNING,
         "entry '${p.id}' is running; a different body is accepted once it stops",
       )
-      // With no listener yet, the next drain delivers it.
       is EnqueueRules.Action.ReEmit -> Enqueued(null, journal.redeliver(action.eventId))
       EnqueueRules.Action.Resume -> {
         val next = EnqueueRules.resumed(existing!!, p, s.isPaused(p.key), s.headerGeneration, now)
@@ -107,15 +79,12 @@ class QueueController(
       is EnqueueRules.Action.AdoptV9 -> {
         val incoming = p.descriptor.parts
         val parts = incoming?.let { EnqueueRules.adoptedParts(action.manifest, it) }
-        // The same parts resume over the v9 blob, as a same-body enqueue does.
         val keepOwned = incoming != null && ChunkedParts.sameParts(action.manifest.parts, incoming)
         val staged = stageOrThrow(p.descriptor.copy(parts = parts), dir, action.generation, store.blobFile(p.id), keepOwned)
         commit(EnqueueRules.adopted(p, staged, parts, existing, action.generation, s.isPaused(p.key), s.headerGeneration, now))
       }
       EnqueueRules.Action.Replace -> {
         val old = existing!!
-        // Different parts: a present caller file wins; the old blob is the
-        // fallback. A legacy row has no body, so its fallback is the v9 blob.
         val ownedBlob = when {
           old.legacy -> store.blobFile(p.id)
           old.body?.kind == StagedBody.CHUNKED -> store.bodyFile(old)
@@ -128,7 +97,6 @@ class QueueController(
     }
   }
 
-  /** A v9 manifest counts only where no v10 entry owns the id, or the owner is its legacy row. */
   private fun v9ManifestFor(existing: QueueEntry?, id: String): LegacyManifest? =
     if (existing == null || existing.legacy) store.legacyManifest(id) else null
 
@@ -151,7 +119,6 @@ class QueueController(
       )
     }
 
-  /** Saves a newly staged entry. On failure the new body file is removed; the old entry stays as it was. */
   private fun commit(next: QueueEntry): Enqueued {
     try {
       store.save(next)
@@ -179,19 +146,6 @@ class QueueController(
     }
   }
 
-  // MARK: - queue control
-
-  /**
-   * [keys] null is the whole-queue gate; a list adds those keys to the
-   * paused set, and an empty list changes nothing. Each live row that is now
-   * paused (gate on, or its key in the set) moves to paused and its work
-   * stops. No outcome.
-   *
-   * A failed settings write does not throw (see [QueueSettingsStore.update]).
-   * A failed entry save throws E_STORAGE after every other entry is moved
-   * and its work stopped. The entry that failed keeps its old row; its
-   * worker sees the paused gate before its next attempt.
-   */
   fun pause(keys: List<String>? = null) {
     if (keys != null && keys.isEmpty()) return
     val s = settings.update {
@@ -206,14 +160,6 @@ class QueueController(
     result.throwIfFailed("pause")
   }
 
-  /**
-   * Undoes the pause of the same scope: [keys] null turns the gate off, a
-   * list removes those keys from the set. A row comes back only when no
-   * scope still pauses it, so the gate on + its key resumed stays paused.
-   *
-   * A failed entry save throws E_STORAGE after every other entry is moved
-   * and every queued entry is scheduled. The entry that failed stays paused.
-   */
   fun resume(keys: List<String>? = null) {
     if (keys != null && keys.isEmpty()) return
     val s = settings.update {
@@ -224,33 +170,17 @@ class QueueController(
       if (e.state == EntryState.PAUSED && !s.isPaused(e.key)) EntryTransitions.toResumed(e, now) else e
     }
     result.changed.forEach { events.state(it.toRow()) }
-    // Every queued entry, not only the resumed ones: a run is idempotent.
     store.all().forEach { scheduleRun(it) }
     result.throwIfFailed("resume")
   }
 
-  /**
-   * Live: journal a 'cancelled' (user) outcome, then forget after its ack.
-   * Settled (or legacy): forget now, row, bytes, and its unacknowledged
-   * outcomes. No row: delete the id's directory when it has no entry file
-   * ([QueueStore.removeUnowned]).
-   *
-   * A failed journal write rejects E_STORAGE and changes nothing: the entry
-   * goes on, and JS can call cancel() again.
-   *
-   * A failed entry save after the journal write also rejects E_STORAGE, but
-   * the cancel is durable: the work is stopped and the record is emitted.
-   * Its ack, the next cancel(), a worker's begin or settle, or the boot
-   * sweep applies it. A live entry that already has a record of its own
-   * generation gets that record applied, not a second outcome.
-   */
   fun cancel(id: String) {
     var stop = false
     var journaled: EventJournal.SettledRecord? = null
     var saved: QueueEntry? = null
     try {
       store.locked {
-        stop = true // no row or settled: stop any stray work
+        stop = true
         val e = store.load(id) ?: run {
           store.removeUnowned(id)
           return@locked
@@ -260,7 +190,7 @@ class QueueController(
           store.remove(id)
           return@locked
         }
-        stop = false // a live entry: only once an outcome is journaled
+        stop = false
         val now = clock()
         EntryTransitions.journaledSettle(e, journal.forEntry(id), now)?.let {
           stop = true
@@ -280,10 +210,6 @@ class QueueController(
           )
         }
         stop = true
-        // The journaled record is the cancel. A failed save does not undo
-        // it: the ack, the next cancel(), or the boot sweep applies the
-        // record. So cancel resolves, as on iOS; it rejects only when
-        // nothing changed.
         val next = EntryTransitions.toSettled(e, EntryState.CANCELLED, record.eventId, e.bytesSent, now)
         try {
           store.save(next)
@@ -293,8 +219,6 @@ class QueueController(
         }
       }
     } finally {
-      // Once an outcome is journaled, the worker must stop even when the
-      // save failed: a running request would settle a second outcome.
       if (stop) scheduler.cancel(id)
       journaled?.let { record ->
         if (record.deliveries > 0) journal.listener()?.let { events.settled(record, it) }
@@ -311,7 +235,7 @@ class QueueController(
     at = now,
     attempts = e.attempts,
     requestId = e.lastRequestId,
-    deliveries = 0, // the journal sets it
+    deliveries = 0,
     state = EntryState.CANCELLED.wire,
     bytesSent = e.bytesSent,
     totalBytes = e.totalBytes,
@@ -326,11 +250,6 @@ class QueueController(
     generation = e.generation,
   )
 
-  /**
-   * The settings calls (this one, [pause], [resume], [configureRetry],
-   * [updateHeaders]) never throw for a failed settings write. See
-   * [QueueSettingsStore.update].
-   */
   fun setWifiOnly(enabled: Boolean) {
     settings.update { it.copy(wifiOnly = enabled) }
   }
@@ -339,21 +258,7 @@ class QueueController(
     settings.update { it.copy(retry = defaults) }
   }
 
-  /**
-   * Bumps the header generation, merges [patch] into every entry not yet
-   * forgotten, and requeues the parked ones. Workers compare each entry's
-   * own headerGeneration, which changes here under the store lock together
-   * with its headers. So a worker that gets a 401 either sees the patched
-   * entry and re-issues, or parks first and is requeued here.
-   *
-   * A failed entry save throws E_STORAGE after every other entry is patched
-   * and the unparked ones are scheduled. The entry that failed keeps its old
-   * headers on disk and stays parked if it was. A later call patches it.
-   */
   fun updateHeaders(patch: Map<String, String>) {
-    // Above every entry's value too. After a failed settings write and a
-    // relaunch, the file can hold an older generation than the entries, and
-    // a 401 under the newest one must still see newer headers.
     val entriesMax = store.all().maxOfOrNull { it.headerGeneration } ?: 0
     val s = settings.update { it.copy(headerGeneration = maxOf(it.headerGeneration, entriesMax) + 1) }
     val now = clock()
@@ -371,26 +276,9 @@ class QueueController(
     result.throwIfFailed("updateHeaders")
   }
 
-  // MARK: - journal
-
-  /**
-   * getUnacknowledgedEvents(): [listener] becomes the JS listener, and every
-   * unacknowledged outcome is returned, each counted as one more delivery.
-   */
   fun unacknowledged(listener: Any, isActive: () -> Boolean = { true }): List<EventJournal.SettledRecord> =
     journal.drain(listener, isActive)
 
-  /**
-   * Removes the records. An acked completed or cancelled outcome of the
-   * entry's current life forgets the entry: row and bytes. An error keeps
-   * the row until cancel() or a same-id enqueue. Unknown ids are ignored.
-   *
-   * A record of the entry's current life on a live entry means the settle
-   * journaled and emitted, but its store write failed. The record is applied
-   * first, as the boot sweep would; without that, the sweep finds no record
-   * after this ack and runs the finished request again. When that save fails
-   * too, the record stays unacked so the sweep can apply it later.
-   */
   fun ack(eventIds: List<String>) {
     val forgotten = mutableListOf<String>()
     val repaired = mutableListOf<QueueEntry>()
@@ -416,47 +304,11 @@ class QueueController(
     repaired.filter { it.id !in forgotten }.forEach { events.state(it.toRow()) }
   }
 
-  // MARK: - boot sweep
-
-  /**
-   * Repairs what a process death can leave, then schedules queued work. An
-   * entry whose worker runs in this process is skipped: that worker finishes
-   * its own transition. Run at module init, after [LegacyImport].
-   *
-   * 1. A live entry with a journal record of its own generation: the process
-   *    died between the journal append and the store transition. Apply it.
-   * 2. A running entry with no worker: a process death mid-run. Queue it.
-   *    A live row that disagrees with the paused settings, the gate or its
-   *    key (a death partway through pause() or resume()): make it agree.
-   * 3. A settled entry with records of its generation other than its own:
-   *    orphans from a cancel race. Ack them.
-   * 4. A completed or cancelled entry whose own record is gone: the ack
-   *    landed but the forget did not. Forget it.
-   * 5. Schedule every queued entry. A parked entry gets no row, and a wake
-   *    an earlier version made for it is cancelled.
-   *
-   * 6. Delete the orphan directories that hold only copied bodies and are
-   *    older than [QueueStore.ORPHAN_MIN_AGE_MS] ([QueueStore.removeOrphans]).
-   *
-   * Then it writes the boot snapshot, on every start. The leftover count
-   * and step 6 run after step 5, so they never delay queued work. The
-   * count costs one directory listing and a few file checks per id
-   * directory, less than the entry reads above. Step 6 looks only at the
-   * orphans the count listed: one more listing of each, and the deletes.
-   *
-   * Step 6 can not delete the directory of an enqueue in progress: the
-   * sweep and every enqueue run on the same single-thread executor
-   * ([UploaderModule.queueExecutor]), so no enqueue is between staging and
-   * its entry save while step 6 runs. Step 6 also checks for `entry.json`
-   * under the store lock, which every entry save takes.
-   */
   fun sweep() {
     val now = clock()
     val changed = mutableListOf<QueueEntry>()
     val toForget = mutableListOf<String>()
     val toSchedule = mutableListOf<QueueEntry>()
-    // toSchedule as the sweep found it, before toStopped or toResumed reset
-    // state and updatedAt. The boot snapshot describes these.
     val found = mutableListOf<QueueEntry>()
     val legacyIds = mutableListOf<String>()
     val s = settings.load()
@@ -479,8 +331,6 @@ class QueueController(
           if (e.state == EntryState.RUNNING) {
             cur = EntryTransitions.toStopped(e, now)
           }
-          // A process death partway through pause() or resume() leaves rows
-          // that disagree with the settings (the gate or the paused keys).
           val paused = s.isPaused(e.key)
           if (paused && cur.state != EntryState.PAUSED) {
             cur = EntryTransitions.toPaused(cur, now)
@@ -505,16 +355,9 @@ class QueueController(
         }
       }
     }
-    // Read before the cleanup below changes it: this is what an earlier
-    // process left in WorkManager.
     val runs = runCatching { scheduler.libraryRuns() }.getOrNull()
     toForget.forEach { scheduler.cancel(it) }
     toSchedule.forEach { scheduleRun(it, keepWake = true) }
-    // Every start, even an idle one: a v9 leftover count of zero is a value
-    // the app reports. It replaces a snapshot JS has not taken yet, so
-    // launches with no takeDiagnostics() do not push out real warnings.
-    // The orphan cleanup runs here, after the work above is scheduled, on
-    // this executor, so no enqueue is staging meanwhile.
     val counted = store.countLeftovers(legacyIds)
     val removed = store.removeOrphans(counted.orphanDirs, now)
     Diag.info(
@@ -533,13 +376,6 @@ class QueueController(
     false
   }
 
-  // MARK: - helpers
-
-  /**
-   * Runs [entry] when it is queued. A backoff longer than a worker waits goes
-   * to the wake. A parked entry gets no row: updateHeaders() starts it. Any
-   * other wake of the entry is stale, so it is cancelled.
-   */
   private fun scheduleRun(entry: QueueEntry, keepWake: Boolean = false) {
     val now = clock()
     when (entry.state) {
@@ -557,14 +393,11 @@ class QueueController(
     }
   }
 
-  // A running wake is the entry's worker; it finishes its own run.
   private fun cancelStaleWake(id: String) {
     if (!isWorkerRunning(id)) scheduler.cancelWake(id)
   }
 
-  /** The entries [transformAll] saved, and the saves that failed. */
   private class Transformed(val changed: List<QueueEntry>, val failures: Int, val firstFailure: IOException?) {
-    /** Throws E_STORAGE when an entry save failed. Call it after the work for [changed] is done. */
     fun throwIfFailed(method: String) {
       val e = firstFailure ?: return
       throw QueueException(
@@ -575,11 +408,6 @@ class QueueController(
     }
   }
 
-  /**
-   * Applies [transform] to every non-legacy entry under the store lock. An
-   * entry whose save fails keeps its old row, and the loop goes on, so one
-   * full-disk failure does not leave the other entries unchanged.
-   */
   private fun transformAll(transform: (QueueEntry) -> QueueEntry): Transformed {
     val changed = mutableListOf<QueueEntry>()
     var failures = 0
@@ -591,7 +419,7 @@ class QueueController(
           store.compute(e.id) { cur ->
             if (cur == null) null else transform(cur).also { if (it !== cur) next = it }
           }
-          next?.let { changed += it } // only once the save landed
+          next?.let { changed += it }
         } catch (error: IOException) {
           failures++
           if (first == null) first = error

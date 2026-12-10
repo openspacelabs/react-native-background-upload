@@ -1,8 +1,6 @@
 import XCTest
 @testable import RNBGUCore
 
-/// takeDiagnostics() on iOS: the boot snapshot (v9 leftovers and orphans)
-/// and the in-memory log that holds it.
 final class DiagnosticLogTests: XCTestCase {
   private var root: URL!
 
@@ -14,7 +12,6 @@ final class DiagnosticLogTests: XCTestCase {
     try? FileManager.default.removeItem(at: root)
   }
 
-  /// The store as the first process sees it, to stage files before a launch.
   private var disk: QueueStore { QueueStore(root: root.appendingPathComponent("queue")) }
 
   private func v9(legacyRows: Int = 0, legacyBytes: Int64 = 0, unownedUploads: Int = 0,
@@ -27,14 +24,12 @@ final class DiagnosticLogTests: XCTestCase {
     ["dirs": Int64(dirs), "bytes": bytes, "removedDirs": 0, "removedBytes": 0]
   }
 
-  /// The snapshot's v9Leftovers.unownedIds.
   private func unownedIds(_ records: [[String: Any]]) throws -> [String] {
     let boot = try XCTUnwrap(records.first { $0["level"] as? String == "info" })
     let v9 = try XCTUnwrap((boot["data"] as? [String: Any])?["v9Leftovers"] as? [String: Any])
     return try XCTUnwrap(v9["unownedIds"] as? [String])
   }
 
-  /// A field of the snapshot, its numbers only.
   private func snapshot(_ records: [[String: Any]], _ field: String) throws -> [String: Int64] {
     let boot = try XCTUnwrap(records.first { $0["level"] as? String == "info" })
     XCTAssertEqual(boot["message"] as? String, DiagnosticLog.bootMessage)
@@ -43,7 +38,6 @@ final class DiagnosticLogTests: XCTestCase {
     return value.compactMapValues { ($0 as? NSNumber)?.int64Value }
   }
 
-  /// Boots a process over the staged disk and checks both snapshot fields.
   private func assertLeftovers(_ v9: [String: Int64], _ orphans: [String: Int64],
                                file: StaticString = #filePath, line: UInt = #line) throws {
     let records = Harness(root: root).takeDiagnostics()
@@ -62,7 +56,6 @@ final class DiagnosticLogTests: XCTestCase {
     return FileIO.size(store.fileURL(id, QueueStore.manifestName))! + Int64(blobBytes)
   }
 
-  /// Every path under the root, with its size and modification time.
   private func diskState() -> [String: String] {
     var out: [String: String] = [:]
     let walker = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil)
@@ -72,8 +65,6 @@ final class DiagnosticLogTests: XCTestCase {
     }
     return out
   }
-
-  // MARK: - The boot snapshot
 
   func testACleanInstallReportsZeros() throws {
     let records = Harness(root: root).takeDiagnostics()
@@ -187,7 +178,7 @@ final class DiagnosticLogTests: XCTestCase {
     V9Journal.write(V9Journal.error(eventId: "e1", id: "t-1", timestamp: 100), eventId: "e1", into: events)
     V9Journal.write(V9Journal.error(eventId: "e2", id: "cap", timestamp: 200), eventId: "e2", into: events)
     let size = try writeV9Upload(disk, "cap", blobBytes: 20)
-    let h = Harness(root: root) // the import runs first
+    let h = Harness(root: root)
     XCTAssertEqual(h.entry("cap")?.legacy, true)
     let records = h.takeDiagnostics()
     XCTAssertEqual(try snapshot(records, "v9Leftovers"), v9(legacyRows: 2, legacyBytes: size))
@@ -202,8 +193,6 @@ final class DiagnosticLogTests: XCTestCase {
     XCTAssertNil(h.entry("cap")?.bodyPath, "no manifest: the import names no body")
     XCTAssertEqual(try snapshot(h.takeDiagnostics(), "v9Leftovers"), v9(legacyRows: 1, legacyBytes: 30))
   }
-
-  // MARK: - Errors
 
   func testADirectoryThatCannotBeListedLeavesAWarningAndTheOtherCounts() throws {
     let a = try writeV9Upload(disk, "a", blobBytes: 20)
@@ -253,8 +242,6 @@ final class DiagnosticLogTests: XCTestCase {
     XCTAssertTrue(warnings.isEmpty)
     XCTAssertEqual(diskState(), before)
   }
-
-  // MARK: - The log
 
   func testWarnAddsARecordInTheAndroidShape() {
     let log = DiagnosticLog(clock: { 42 })

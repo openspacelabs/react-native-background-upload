@@ -1,8 +1,6 @@
 import XCTest
 @testable import RNBGUCore
 
-/// setWifiOnly skips an unchanged write, and every E_STORAGE rejection
-/// carries the underlying error after its message.
 final class StorageCauseTests: XCTestCase {
   private var h: Harness!
 
@@ -19,7 +17,6 @@ final class StorageCauseTests: XCTestCase {
 
   private var settingsFile: URL { h.store.root.appendingPathComponent("settings.json") }
 
-  /// Runs one module method and returns its rejection, or nil when it resolved.
   private func rejection(_ call: (@escaping () -> Void, @escaping (String, String) -> Void) -> Void) -> EnqueueError? {
     var rejected: EnqueueError?
     call({}, { rejected = EnqueueError(code: $0, message: $1) })
@@ -27,12 +24,9 @@ final class StorageCauseTests: XCTestCase {
     return rejected
   }
 
-  // MARK: - setWifiOnly with an unchanged value
-
   func testSetWifiOnlyWithTheSameValueWritesOnce() throws {
     h.setWifiOnly(true)
     XCTAssertTrue(FileIO.exists(settingsFile))
-    // A second write would create the file again.
     try FileManager.default.removeItem(at: settingsFile)
     h.setWifiOnly(true)
     XCTAssertFalse(FileIO.exists(settingsFile), "the same value writes nothing")
@@ -65,12 +59,8 @@ final class StorageCauseTests: XCTestCase {
     XCTAssertEqual(h.coordinator.settings.retry?.baseMs, 500)
   }
 
-  // MARK: - A failed write leaves no tmp file
-
   func testFailedWriteDeletesThePartlyWrittenTmpFile() throws {
     let target = h.root.appendingPathComponent("f.json")
-    // A file size limit makes write(2) fail with EFBIG after the first bytes,
-    // as ENOSPC would. SIGXFSZ is ignored so the process is not killed.
     let handler = signal(SIGXFSZ, SIG_IGN)
     var saved = rlimit()
     getrlimit(RLIMIT_FSIZE, &saved)
@@ -86,8 +76,6 @@ final class StorageCauseTests: XCTestCase {
     XCTAssertFalse(FileIO.exists(target))
   }
 
-  // MARK: - The cause in the message
-
   func testCancelWhoseJournalWriteFailsRejectsWithTheCause() throws {
     _ = try h.enqueue(h.dataRaw(id: "a")).get()
     setReadOnly(h.journal.root, true)
@@ -98,7 +86,7 @@ final class StorageCauseTests: XCTestCase {
   }
 
   func testFailedEntrySaveKeepsTheDescriptionAndAddsTheCode() throws {
-    setReadOnly(h.store.root, true) // the entry directory cannot be made
+    setReadOnly(h.store.root, true)
     guard case .failure(let r) = h.enqueue(h.dataRaw(id: "a")) else { return XCTFail("enqueue resolved") }
     XCTAssertEqual(r.code, "E_STORAGE")
     XCTAssertTrue(r.message.hasPrefix("enqueue: cannot create the entry directory: "), r.message)
@@ -108,7 +96,7 @@ final class StorageCauseTests: XCTestCase {
   func testFormBodyThatCannotBeCreatedRejectsWithTheCause() throws {
     let dir = h.store.dir("f")
     try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-    setReadOnly(dir, true) // the multipart writer cannot create its tmp file
+    setReadOnly(dir, true)
     defer { setReadOnly(dir, false) }
     guard case .failure(let r) = h.enqueue(h.raw(id: "f", descriptor: [
       "url": "https://a.test", "form": [["name": "a", "contentType": "text/plain", "string": "s"]]])) else { return XCTFail("enqueue resolved") }
@@ -116,8 +104,6 @@ final class StorageCauseTests: XCTestCase {
     XCTAssertTrue(r.message.hasPrefix("enqueue: cannot create the form body (cause: NSPOSIXErrorDomain 13; "),
                   r.message)
   }
-
-  // MARK: - The formatter
 
   func testCauseNamesTheDomainCodeUnderlyingPOSIXCodeAndDescription() {
     let full = NSError(domain: NSCocoaErrorDomain, code: 640, userInfo: [

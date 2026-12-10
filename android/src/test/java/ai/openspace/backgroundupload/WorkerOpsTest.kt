@@ -37,7 +37,7 @@ class WorkerOpsTest {
     settings = QueueSettingsStore(File(root, "settings.json"))
     ops = WorkerOps(store, journal, settings, events, scheduler) { now }
     controller = QueueController(store, journal, settings, events, scheduler, { false }, { now })
-    journal.drain(listener) // JS is subscribed
+    journal.drain(listener)
   }
 
   private fun <T> withJournalReadOnly(block: () -> T): T {
@@ -61,11 +61,11 @@ class WorkerOpsTest {
     assertEquals(mapOf("400|Bad Request" to 1), store.load("e1")!!.transientHitsByRule)
     assertTrue(ops.recordTransientHit("e1", g, null, capped))
     assertFalse(ops.recordTransientHit("e1", g, null, capped))
-    assertFalse(ops.recordTransientHit("e1", g, null, capped.copy(maxRetries = 1))) // a lowered cap applies to the count
-    assertEquals(mapOf("400|Bad Request" to 2), store.load("e1")!!.transientHitsByRule) // not raised past the cap
-    assertTrue(ops.recordTransientHit("e1", g, null, capped.copy(maxRetries = 3))) // a raised cap allows more
-    assertTrue(ops.recordTransientHit("e1", g, null, uncapped)) // no cap
-    assertTrue(ops.recordTransientHit("e1", g + 1, null, UploadOutcome.TransientRule(404, maxRetries = 1))) // another generation: ignored, allowed
+    assertFalse(ops.recordTransientHit("e1", g, null, capped.copy(maxRetries = 1)))
+    assertEquals(mapOf("400|Bad Request" to 2), store.load("e1")!!.transientHitsByRule)
+    assertTrue(ops.recordTransientHit("e1", g, null, capped.copy(maxRetries = 3)))
+    assertTrue(ops.recordTransientHit("e1", g, null, uncapped))
+    assertTrue(ops.recordTransientHit("e1", g + 1, null, UploadOutcome.TransientRule(404, maxRetries = 1)))
     assertEquals(mapOf("400|Bad Request" to 3, "404" to 1), store.load("e1")!!.transientHitsByRule)
   }
 
@@ -76,11 +76,10 @@ class WorkerOpsTest {
     val rule = UploadOutcome.TransientRule(400, maxRetries = 1)
     assertTrue(ops.recordTransientHit("e1", g, 0L, rule))
     assertFalse(ops.recordTransientHit("e1", g, 0L, rule))
-    assertTrue(ops.recordTransientHit("e1", g, 50L, rule)) // no part starts there: allowed, nothing written
-    // Defensive: should the stored order ever differ from the attempt's, the hit still lands on its range.
+    assertTrue(ops.recordTransientHit("e1", g, 50L, rule))
     val e = store.load("e1")!!
     store.save(e.copy(descriptor = e.descriptor!!.copy(parts = e.descriptor!!.parts!!.reversed())))
-    assertTrue(ops.recordTransientHit("e1", g, 10L, rule)) // the part at 10 has its own count
+    assertTrue(ops.recordTransientHit("e1", g, 10L, rule))
     val parts = store.load("e1")!!.descriptor!!.parts!!
     assertEquals(listOf(10L to mapOf("400" to 1), 0L to mapOf("400" to 1)), parts.map { it.start to it.transientHitsByRule })
     assertNull(store.load("e1")!!.transientHitsByRule)
@@ -115,8 +114,6 @@ class WorkerOpsTest {
 
   @Test
   fun `begin applies a record of the entry's own generation and does not run it again`() {
-    // The process died between the journal write and the store transition,
-    // and WorkManager runs the entry again before any boot sweep.
     val own = "00000000-0000-0000-0000-000000000021"
     val older = "00000000-0000-0000-0000-000000000022"
     store.save(entry(state = EntryState.RUNNING, generation = 2))
@@ -126,7 +123,7 @@ class WorkerOpsTest {
     val e = store.load("e1")!!
     assertEquals(EntryState.COMPLETED, e.state)
     assertEquals(own, e.settledEventId)
-    assertEquals(listOf(own), journal.unacknowledged().map { it.eventId }) // the extra one is acked
+    assertEquals(listOf(own), journal.unacknowledged().map { it.eventId })
     assertEquals(listOf("state:e1:completed"), events.log)
   }
 
@@ -187,7 +184,7 @@ class WorkerOpsTest {
     store.save(entry(state = EntryState.RUNNING))
     assertTrue(ops.settle("e1", 1, Settlement.Completed(ok, "u", "POST")))
     assertEquals(0, journal.unacknowledged().single().deliveries)
-    assertEquals(listOf("state:e1:completed"), events.log) // nothing to emit to
+    assertEquals(listOf("state:e1:completed"), events.log)
     assertEquals(1, controller.unacknowledged(listener).single().deliveries)
   }
 
@@ -199,7 +196,6 @@ class WorkerOpsTest {
     assertEquals(EntryState.COMPLETED, e.state)
     assertTrue(journal.isHeld(e.settledEventId!!))
     assertEquals(listOf("settled:e1:completed", "state:e1:completed"), events.log)
-    // The sweep does not forget a row whose record is held, and the ack does.
     controller.sweep()
     assertNotNull(store.load("e1"))
     controller.ack(listOf(e.settledEventId!!))
@@ -219,16 +215,13 @@ class WorkerOpsTest {
     assertTrue(stood)
     assertEquals(EntryState.RUNNING, store.load("e1")!!.state)
     val record = journal.unacknowledged().single()
-    assertEquals(listOf("settled:e1:completed"), events.log) // no state event: the row did not change
-    // WorkManager runs it again: begin applies the record, no second send.
+    assertEquals(listOf("settled:e1:completed"), events.log)
     assertNull(ops.begin("e1"))
     assertEquals(record.eventId, store.load("e1")!!.settledEventId)
   }
 
   @Test
   fun `a settle after a cancel whose save failed applies the cancel, not a second outcome`() {
-    // cancel() journaled its record, then its entry save failed: the entry
-    // is still running, and its request comes back.
     val cancelId = "00000000-0000-0000-0000-000000000041"
     store.save(entry(state = EntryState.RUNNING))
     journal.append(record(cancelId, kind = EventJournal.KIND_CANCELLED))
@@ -237,14 +230,13 @@ class WorkerOpsTest {
     assertEquals(EntryState.CANCELLED, e.state)
     assertEquals(cancelId, e.settledEventId)
     assertEquals(listOf(cancelId), journal.unacknowledged().map { it.eventId })
-    assertEquals(listOf("state:e1:cancelled"), events.log) // no second outcome
+    assertEquals(listOf("state:e1:cancelled"), events.log)
   }
 
   @Test
   fun `a live settle goes to the listener that drained, not the newest module`() {
     store.save(entry(id = "a", state = EntryState.RUNNING))
     ops.settle("a", 1, Settlement.Completed(ok, "u", "POST"))
-    // A reload: the next module's JS drains and takes over.
     val next = Any()
     controller.unacknowledged(next)
     store.save(entry(id = "b", state = EntryState.RUNNING))
@@ -388,8 +380,6 @@ class WorkerOpsTest {
     assertEquals(0, e.backoffStreak)
   }
 
-  // MARK: - header generation of an attempt
-
   @Test
   fun `an attempt carries the header generation of the headers it sends`() {
     store.save(entry(state = EntryState.RUNNING))
@@ -402,13 +392,11 @@ class WorkerOpsTest {
   @Test
   fun `a 401 between the settings bump and the entry patch parks, and the patch requeues it`() {
     store.save(entry(state = EntryState.RUNNING))
-    // updateHeaders() has bumped the settings but not yet patched the entry.
     settings.update { it.copy(headerGeneration = it.headerGeneration + 1) }
     val sent = ops.recordAttempt("e1", 1, "r1")
     assertEquals(0, sent.headerGeneration)
-    assertFalse(ops.hasNewerHeaders("e1", 1, sent.headerGeneration)) // no re-issue with the same old headers
+    assertFalse(ops.hasNewerHeaders("e1", 1, sent.headerGeneration))
     assertEquals(WorkerOps.ParkResult.PARKED, ops.park("e1", 1, sent.headerGeneration))
-    // The rest of updateHeaders() finds it parked.
     controller.updateHeaders(mapOf("Authorization" to "Bearer new"))
     val e = store.load("e1")!!
     assertEquals(EntryState.QUEUED, e.state)
@@ -427,8 +415,6 @@ class WorkerOpsTest {
     assertEquals(WorkerOps.ParkResult.PARKED, ops.park("e1", 1, second.headerGeneration))
     assertEquals(1, store.load("e1")!!.parkedGeneration)
   }
-
-  // MARK: - short backoff
 
   @Test
   fun `a short backoff shows nextAttemptAt on the running row until the next attempt`() {
@@ -459,18 +445,11 @@ class WorkerOpsTest {
     assertEquals(emptyList<String>(), events.log)
   }
 
-  // MARK: - deliveries
-
   @Test
   fun `a settle racing the first drain reaches JS exactly once with deliveries 1`() {
-    // The drain sets the listener and scans under one journal lock, and the
-    // append decides 0 or 1 under it. Either the drain returns the record,
-    // or the settle emits it live; never both, never neither.
     repeat(200) { i ->
       val id = "race-$i"
       val owner = Any()
-      // The previous iteration's drain left its owner as the listener. Clear
-      // it, so the race starts with no listener every time.
       journal.listener()?.let { journal.stopListening(it) }
       assertFalse(journal.isListening())
       store.save(entry(id = id, state = EntryState.RUNNING))

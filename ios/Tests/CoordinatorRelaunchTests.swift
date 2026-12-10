@@ -1,7 +1,6 @@
 import XCTest
 @testable import RNBGUCore
 
-/// Relaunch reconciliation and the v9 import.
 final class CoordinatorRelaunchTests: XCTestCase {
   private var h: Harness!
 
@@ -22,9 +21,6 @@ final class CoordinatorRelaunchTests: XCTestCase {
     XCTAssertEqual(h.entry("a")?.state, .running)
   }
 
-  /// An entry 11.3.0 queued, with an expiresAt that passed while the app
-  /// was not running, loads and is sent. A same-body call then stores the
-  /// value older versions never reach.
   func testAnEntryAnEarlierVersionStoredWithAPastExpiresAtIsSent() throws {
     _ = try h.enqueue(h.dataRaw(id: "a")).get()
     h.storeExpiresAt("a", h.clock - 1)
@@ -39,8 +35,6 @@ final class CoordinatorRelaunchTests: XCTestCase {
     XCTAssertEqual(fresh.entry("a")?.state, .completed)
   }
 
-  /// The relaunch wait gives up on a lost task and sends the entry again,
-  /// with a past expiresAt stored by an earlier version.
   func testTheRelaunchReissueSendsAnEntryWithAStoredPastExpiresAt() throws {
     h.boot()
     _ = try h.enqueue(h.dataRaw(id: "a")).get()
@@ -58,7 +52,6 @@ final class CoordinatorRelaunchTests: XCTestCase {
     h.boot()
     _ = try h.enqueue(h.dataRaw(id: "a")).get()
     let task = h.transport.live[0]
-    // New process: the daemon still holds the task.
     let survivor = FakeTask(key: task.key, description: task.taskDescription, request: task.request, file: task.file)
     let fresh = Harness(root: h.root)
     fresh.relaunch(daemonTasks: [survivor])
@@ -75,7 +68,7 @@ final class CoordinatorRelaunchTests: XCTestCase {
     h.boot()
     _ = try h.enqueue(h.dataRaw(id: "a")).get()
     let task = h.transport.live[0]
-    h.map.removeKey(task.key) // as if the completion was handled, or the task never made it
+    h.map.removeKey(task.key)
     let fresh = Harness(root: h.root)
     fresh.boot()
     XCTAssertEqual(fresh.transport.created.count, 1)
@@ -89,7 +82,6 @@ final class CoordinatorRelaunchTests: XCTestCase {
     let fresh = Harness(root: h.root)
     fresh.boot()
     XCTAssertTrue(fresh.transport.created.isEmpty, "the TaskMap key says a completion may be pending")
-    // The daemon replays the completion that happened while we were dead.
     fresh.complete(FakeTask(key: task.key, description: task.taskDescription, request: task.request))
     XCTAssertEqual(fresh.entry("a")?.state, .completed)
     fresh.advance(Double(QueueCoordinator.graceMs))
@@ -107,7 +99,6 @@ final class CoordinatorRelaunchTests: XCTestCase {
     XCTAssertEqual(fresh.transport.created.count, 1)
     XCTAssertNil(fresh.map.meta(forKey: lost.key))
     XCTAssertTrue(fresh.map.keys(where: { $0.id == "a" && $0.attempt == 1 }).isEmpty, "\(lost.key) pruned")
-    // The next launch does not wait the grace again for the same lost task.
     let third = Harness(root: h.root)
     third.boot()
     XCTAssertTrue(third.map.keys(where: { $0.attempt == 1 }).isEmpty)
@@ -125,8 +116,6 @@ final class CoordinatorRelaunchTests: XCTestCase {
     XCTAssertEqual(fresh.map.meta(forKey: live.key)?.purpose, .superseded, "a live task keeps its key for its cancel")
   }
 
-  // The delayed task never reached the daemon (a crash between the save and
-  // resume): no TaskMap key. It never ran, so it keeps its ordinal and id.
   func testDelayedRetryThatNeverReachedTheDaemonKeepsItsWaitAndOrdinal() throws {
     h.boot()
     _ = try h.enqueue(h.dataRaw(id: "a")).get()
@@ -142,8 +131,6 @@ final class CoordinatorRelaunchTests: XCTestCase {
     XCTAssertEqual(task.header("X-Request-Id"), waiting.header("X-Request-Id"))
   }
 
-  // The key says the delayed task may have run while the app was dead: wait
-  // for its replay, then mint a new attempt so a late replay is stale.
   func testQueuedEntryWithAPendingKeyWaitsTheGraceThenMintsANewAttempt() throws {
     h.boot()
     _ = try h.enqueue(h.dataRaw(id: "a")).get()
@@ -157,15 +144,10 @@ final class CoordinatorRelaunchTests: XCTestCase {
     XCTAssertEqual(fresh.entry("a")?.attempts, 3)
     XCTAssertNotEqual(task.header("X-Request-Id"), waiting.header("X-Request-Id"))
     XCTAssertTrue(fresh.map.keys(where: { $0.id == "a" && $0.attempt == 2 }).isEmpty, "the lost task's key is pruned")
-    // A late replay of the lost attempt is dropped.
     fresh.complete(FakeTask(key: waiting.key, description: waiting.taskDescription, request: waiting.request))
     XCTAssertEqual(fresh.entry("a")?.state, .running)
   }
 
-  // MARK: - Review fixes: lost saves, early completions, pending replays
-
-  /// The journal write landed, the entry.json save did not. The relaunch
-  /// must not send the request again.
   private func settleWithFailedSave(_ finish: (Harness, FakeTask) -> Void) throws -> String {
     h.boot()
     _ = try h.enqueue(h.dataRaw(id: "a")).get()
@@ -202,8 +184,6 @@ final class CoordinatorRelaunchTests: XCTestCase {
     XCTAssertEqual(fresh.entry("a")?.settledEventId, eventId)
   }
 
-  /// A cancel on a settled entry that died after the directory was set
-  /// aside: the next launch finishes it.
   func testRelaunchFinishesACancelThatDiedAfterTheSetAside() throws {
     h.boot()
     _ = try h.enqueue(h.dataRaw(id: "a")).get()
@@ -216,8 +196,6 @@ final class CoordinatorRelaunchTests: XCTestCase {
     XCTAssertTrue(fresh.store.setAsideDirectories().isEmpty)
   }
 
-  /// Same, but the outcome files still cannot be deleted: the row comes
-  /// back, so no outcome is left without its row.
   func testRelaunchPutsASetAsideRowBackWhenItsEventsCannotBeDeleted() throws {
     h.boot()
     _ = try h.enqueue(h.dataRaw(id: "a")).get()
@@ -234,7 +212,7 @@ final class CoordinatorRelaunchTests: XCTestCase {
 
   func testAckBeforeReconcileForgetsARowWhoseSettleSaveFailed() throws {
     let eventId = try settleWithFailedSave { h, task in h.complete(task) }
-    let fresh = Harness(root: h.root) // no boot: the ack runs first
+    let fresh = Harness(root: h.root)
     fresh.ack([eventId])
     XCTAssertNil(fresh.row("a"))
     XCTAssertFalse(FileIO.exists(fresh.store.dir("a")))
@@ -252,7 +230,7 @@ final class CoordinatorRelaunchTests: XCTestCase {
     fresh.relaunch(daemonTasks: [survivor])
     fresh.coordinator.reconcileAll {}
     fresh.drain()
-    fresh.complete(survivor, status: 503) // lands before reconcile
+    fresh.complete(survivor, status: 503)
     fresh.transport.releaseAllTasks()
     fresh.drain()
     fresh.drain()
@@ -263,8 +241,6 @@ final class CoordinatorRelaunchTests: XCTestCase {
     XCTAssertNotNil(retry.beginAt, "it keeps the backoff")
   }
 
-  /// Parts 1 and 2 still live in the daemon; part 0 finished while the app
-  /// was dead, so its TaskMap key is there and its completion may replay.
   private func chunkedRelaunchWithPart0Pending() throws -> (Harness, FakeTask) {
     h.boot()
     _ = try h.enqueue(h.chunkedRaw(id: "cap", size: 50, parts: 5)).get()
@@ -304,8 +280,6 @@ final class CoordinatorRelaunchTests: XCTestCase {
       ChunkedEngine.parsePartDescription($0.taskDescription)?.part == 0 })
     XCTAssertNotEqual(resent.key, part0.key)
     XCTAssertNil(fresh.map.meta(forKey: part0.key), "the lost task's key is pruned")
-    // A late replay of the lost task: the part is accepted, and the
-    // duplicate PUT stops before its part file goes.
     fresh.complete(FakeTask(key: part0.key, description: part0.taskDescription, request: part0.request))
     XCTAssertEqual(fresh.entry("cap")?.parts[0].accepted, true)
     XCTAssertTrue(resent.cancelled)
@@ -314,7 +288,7 @@ final class CoordinatorRelaunchTests: XCTestCase {
   func testBackgroundCompletionWaitsForTheSimpleGraceAndNotLonger() throws {
     h.boot()
     _ = try h.enqueue(h.dataRaw(id: "a")).get()
-    let fresh = Harness(root: h.root) // the task's key is there, the task is not
+    let fresh = Harness(root: h.root)
     var released = false
     fresh.coordinator.reconcileAll { released = true }
     fresh.drain()
@@ -357,8 +331,6 @@ final class CoordinatorRelaunchTests: XCTestCase {
     let fresh = Harness(root: h.root)
     fresh.boot()
     XCTAssertTrue(fresh.transport.created.isEmpty)
-    // The replay was superseded, so it does not move the entry. The attempt
-    // is lost, and the wait for it is over.
     fresh.map.setPurpose(.superseded, forKey: task.key, id: "a")
     fresh.complete(FakeTask(key: task.key, description: task.taskDescription, request: task.request),
                    status: 503)
@@ -373,20 +345,18 @@ final class CoordinatorRelaunchTests: XCTestCase {
     _ = try h.enqueue(h.dataRaw(id: "a")).get()
     let first = h.transport.live[0]
     let fresh = Harness(root: h.root)
-    fresh.boot() // wait A opens, its timer is due at graceMs
+    fresh.boot()
     fresh.complete(FakeTask(key: first.key, description: first.taskDescription, request: first.request),
-                   status: 503) // the replay ends wait A; the retry is attempt 2
+                   status: 503)
     let retry = try XCTUnwrap(fresh.transport.live.first)
     fresh.advance(Double(QueueCoordinator.graceMs / 2))
-    // The retry finished while the app was dead: its key is there, the task
-    // is not. A second reconcile opens wait B for it.
     retry.isLive = false
     var released = false
     fresh.coordinator.reconcileAll { released = true }
     fresh.drain()
     fresh.drain()
     XCTAssertFalse(released)
-    fresh.advance(Double(QueueCoordinator.graceMs / 2)) // wait A's timer fires
+    fresh.advance(Double(QueueCoordinator.graceMs / 2))
     XCTAssertFalse(released, "wait A's timer does not close wait B")
     fresh.advance(Double(QueueCoordinator.graceMs / 2))
     XCTAssertTrue(released)
@@ -422,8 +392,6 @@ final class CoordinatorRelaunchTests: XCTestCase {
   }
 
   func testV9ImportMakesLegacyRowsAndKeepsDormantManifests() throws {
-    // v9 state on disk before the first v10 launch: a journal entry, a
-    // half-done chunked manifest with no journal entry, and v9 task metadata.
     let root = makeTempDir()
     let v9Store = QueueStore(root: root.appendingPathComponent("queue"))
     let v9Journal = EventJournal(root: root.appendingPathComponent("events"))
@@ -439,7 +407,7 @@ final class CoordinatorRelaunchTests: XCTestCase {
     writeFile(v9Store.fileURL("cap-1", "blob"), bytes: 30)
     TaskMap(fileURL: root.appendingPathComponent("taskmap.json")).set(.init(id: "transfer-1"), forKey: "any:5")
 
-    h = Harness(root: root) // first v10 launch: the import runs in init
+    h = Harness(root: root)
     XCTAssertNotNil(h.row("transfer-1"), "legacy rows are in the index before any reconcile")
     h.boot()
     let legacy = try XCTUnwrap(h.row("transfer-1"))
@@ -452,7 +420,6 @@ final class CoordinatorRelaunchTests: XCTestCase {
     XCTAssertNil(h.map.meta(forKey: "any:5"))
     XCTAssertTrue(h.store.isImported())
 
-    // Diana's re-send with the same parts resumes the v9 bytes.
     let resend = h.chunkedRaw(id: "cap-1", size: 30, parts: 3, source: h.root.appendingPathComponent("gone"),
                               urlPrefix: "https://s3.test/part")
     _ = try h.enqueue(resend).get()
@@ -463,13 +430,10 @@ final class CoordinatorRelaunchTests: XCTestCase {
     XCTAssertNil(h.store.loadV9Manifest("cap-1"), "adopted")
     XCTAssertEqual(h.transport.live.count, 2, "only the unaccepted parts")
 
-    // Diana cancels the legacy row: gone now.
     h.cancel("transfer-1")
     XCTAssertNil(h.row("transfer-1"))
   }
 
-  /// v9 state with a journaled outcome for a chunked id whose manifest and
-  /// blob are still on disk.
   private func legacyChunked(type: String, accepted: [Bool]) throws -> Harness {
     let root = makeTempDir()
     let v9Store = QueueStore(root: root.appendingPathComponent("queue"))
@@ -519,8 +483,6 @@ final class CoordinatorRelaunchTests: XCTestCase {
     XCTAssertEqual(l.transport.live.count, 3)
   }
 
-  /// v9 state with a journaled error for a chunked id whose manifest is
-  /// truncated, and a blob when `blobBytes` is set.
   private func legacyErrorWithUnreadableManifest(blobBytes: Int?) -> Harness {
     let root = makeTempDir()
     let v9Store = QueueStore(root: root.appendingPathComponent("queue"))

@@ -1,32 +1,18 @@
 package ai.openspace.backgroundupload
 
-/**
- * One part of a chunked upload, as the caller wrote it. The library sends the
- * file bytes [start, end) to [url]. [accepted] is set when the server
- * accepted the part. The field names match the v9 manifest, so a v9
- * manifest.json reads into this class unchanged.
- */
 data class Part(
   val url: String,
   val headers: Map<String, String>,
   val start: Long,
-  val end: Long, // exclusive
+  val end: Long,
   val accepted: Boolean = false,
-  /**
-   * This part's count of the responses each `retry.transient` rule has
-   * excused in this generation, by [UploadOutcome.TransientRule.identity].
-   * Each part has its own count, so each gets the rule's full maxRetries.
-   * Null before the first, and in a v9 manifest.
-   */
   val transientHitsByRule: Map<String, Int>? = null,
 ) {
   val size get() = end - start
 }
 
-/** Pure rules over a parts list. Moved from the v9 ChunkedManifest with the same meaning. */
 object ChunkedParts {
 
-  /** Whether [parts] cover [0, size) exactly: no gap, no overlap, nothing past the end. Order does not matter. */
   fun tilesExactly(parts: List<Part>, size: Long): Boolean {
     if (parts.isEmpty()) return false
     var cursor = 0L
@@ -37,10 +23,6 @@ object ChunkedParts {
     return cursor == size
   }
 
-  /**
-   * The same upload: the same count, ranges, and urls, in any order. Headers
-   * are not compared, because a resume sends fresh headers.
-   */
   fun sameParts(a: List<Part>, b: List<Part>): Boolean {
     if (a.size != b.size) return false
     val x = a.sortedBy { it.start }
@@ -50,11 +32,6 @@ object ChunkedParts {
     }
   }
 
-  /**
-   * The [incoming] parts with the accepted flags of [stored]. A flag follows
-   * the range start, not the index. With [keepHits] the transient counts
-   * follow it too; a reopen passes false, and every part starts at 0.
-   */
   fun carryAccepted(stored: List<Part>, incoming: List<Part>, keepHits: Boolean = false): List<Part> {
     val byStart = stored.associateBy { it.start }
     return incoming.map { part ->
@@ -66,7 +43,6 @@ object ChunkedParts {
     }
   }
 
-  /** [parts] with one more hit of [identity] on part [index]. */
   fun withTransientHit(parts: List<Part>, index: Int, identity: String): List<Part> =
     parts.mapIndexed { i, part ->
       if (i != index) part

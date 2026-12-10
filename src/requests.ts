@@ -1,20 +1,3 @@
-/**
- * The client's in-memory copy of the native queue rows, for display. It is
- * read from native when the first listener arrives and patched by each
- * `state` event, which carries the full row. A second view overlays the bytes
- * of `progress` events. The library closes the gaps where native changes a
- * row with no event, because its own JS makes those calls: the ack of a
- * completed or cancelled outcome, and cancel() on a settled entry.
- *
- * Events are asynchronous, so a state event can arrive after the cache
- * removed its row: Android emits a run's outcome before its last state event,
- * and the ack of that outcome can forget the row in between. The ids the
- * cache removed this way are kept, and their state events are checked
- * against native instead of being applied.
- *
- * Nothing here sends, acknowledges, or cancels anything. A failure here can
- * only make a row show late or stay longer.
- */
 import { useMemo, useSyncExternalStore } from 'react';
 import type {
   AddListener,
@@ -34,19 +17,8 @@ const LIVE_STATES: readonly RequestState[] = [
   'paused',
 ];
 
-/**
- * The most ids the cache keeps as forgotten. Ids acked earlier have no state
- * event on the way, so only the ids acked in the last moments matter, and a
- * burst of a few hundred acks at launch does not need a larger bound. An id
- * pushed out is still covered for settled states: see onState().
- */
 export const MAX_FORGOTTEN = 256;
 
-/**
- * Deep equality for JSON values, as `vars` and rows hold them. A field set to
- * `undefined` counts as absent. It allocates nothing, because it runs on
- * every state event and on every row of a native read.
- */
 export const jsonEqual = (a: unknown, b: unknown): boolean => {
   if (a === b) {
     return true;
@@ -78,8 +50,6 @@ export const jsonEqual = (a: unknown, b: unknown): boolean => {
   }
   const left = a as Record<string, unknown>;
   const right = b as Record<string, unknown>;
-  // Count the defined fields of each side; equal counts plus every left
-  // field equal means the same set of fields.
   let fields = 0;
   for (const k in left) {
     if (left[k] === undefined) {
@@ -98,11 +68,6 @@ export const jsonEqual = (a: unknown, b: unknown): boolean => {
   return fields === 0;
 };
 
-/**
- * Row equality. The scalar fields that change on most transitions are
- * compared first, so a changed row is found without walking its `vars`.
- * `vars` is always compared: a same-id mutate() can replace it.
- */
 export const rowEqual = (a: RequestRow, b: RequestRow): boolean =>
   a === b ||
   (a.id === b.id &&
@@ -132,14 +97,11 @@ export const matches = (row: RequestRow, filter: RequestsFilter): boolean =>
   (filter.key === undefined || row.key === filter.key) &&
   (filter.id === undefined || row.id === filter.id);
 
-// One id index per rows array. The cache makes a new array for each change,
-// so every id-filtered selector of that change shares one build.
 const indexes = new WeakMap<
   readonly RequestRow[],
   ReadonlyMap<string, RequestRow>
 >();
 
-/** The rows of `rows` by id, built once per array. */
 export const indexById = (
   rows: readonly RequestRow[],
 ): ReadonlyMap<string, RequestRow> => {
@@ -157,13 +119,6 @@ export const indexById = (
 
 const EMPTY: readonly RequestRow[] = [];
 
-/**
- * A read of `source()` narrowed by `filter`. It returns the same array while
- * the rows it keeps are the same objects, so a row it leaves out can change
- * without a new result. `useSyncExternalStore` then re-renders only when the
- * filtered rows change. With an `id`, it looks the row up in the shared
- * index and does not walk the rows.
- */
 export const createSelector = (
   source: () => readonly RequestRow[],
   filter: RequestsFilter,
@@ -202,15 +157,11 @@ export const createSelector = (
   };
 };
 
-// One selector per source and filter without an id, shared by every hook
-// that asks for it, so all unfiltered or same-key hooks filter the rows once
-// per change. The number of entries is the number of distinct keys used.
 const shared = new WeakMap<
   () => readonly RequestRow[],
   Map<string, () => readonly RequestRow[]>
 >();
 
-/** `createSelector()` for a filter without an id, shared per source. */
 export const sharedSelector = (
   source: () => readonly RequestRow[],
   filter: Omit<RequestsFilter, 'id'>,
@@ -233,30 +184,18 @@ export const sharedSelector = (
 };
 
 type RequestCacheDeps = {
-  /** The client's getRequests() without a filter. May throw. */
   readNative: () => RequestRow[];
-  /** The client's addListener(), so unhandled-key rows arrive too. */
   addListener: AddListener;
   warn: (message: string, detail?: unknown) => void;
 };
 
 export type RequestCache = {
-  /** Every cached row, cancelled ones included. Stable until a row changes. */
   rows: () => readonly RequestRow[];
-  /** `rows()` with the bytes of the progress events since each row's last state. */
   rowsWithProgress: () => readonly RequestRow[];
-  /** Called when a row appears, changes, or goes. Returns the unsubscribe. */
   subscribe: (listener: Listener) => () => void;
-  /** Also called on every progress event for a cached row. */
   subscribeWithProgress: (listener: Listener) => () => void;
-  /**
-   * For reads outside React: with no listener, reads native first, so the
-   * rows are never out of date.
-   */
   read: () => readonly RequestRow[];
-  /** The ack of an outcome of `id` resolved. */
   acked: (outcome: { id: string; kind: string }) => void;
-  /** cancel(id) resolved. */
   cancelled: (id: string) => void;
 };
 
@@ -265,11 +204,8 @@ export const createRequestCache = ({
   addListener,
   warn,
 }: RequestCacheDeps): RequestCache => {
-  // Undefined until the first read.
   let rows: readonly RequestRow[] | undefined;
   let withProgress: readonly RequestRow[] | undefined;
-  // The bytes of the last progress event of each row, and the overlaid row
-  // built from them, so an unchanged row keeps its identity.
   const progress = new Map<string, ProgressEvent>();
   const overlaid = new Map<
     string,
@@ -278,15 +214,7 @@ export const createRequestCache = ({
   const rowListeners = new Set<Listener>();
   const progressListeners = new Set<Listener>();
   let stateSubscription: { remove: () => void } | undefined;
-  // Native progress is listened to only while a progress view is mounted.
   let progressSubscription: { remove: () => void } | undefined;
-  // Ids whose row native forgot, or may have forgotten, with no event. A
-  // state event for one of them can be late, so it is checked against
-  // native. Oldest first; an id leaves when native shows a row for it again.
-  // This relies on native events reaching JS in the order native sent them:
-  // a read can show a same-id mutate()'s new row while the old life's last
-  // event is still on the way, and that event then replaces the row until
-  // the new life's own next event corrects it.
   const forgotten = new Set<string>();
 
   const notify = (listeners: Set<Listener>): void => {
@@ -294,7 +222,6 @@ export const createRequestCache = ({
   };
 
   const markForgotten = (id: string): void => {
-    // Delete first, so a repeated id moves to the newest place.
     forgotten.delete(id);
     forgotten.add(id);
     if (forgotten.size > MAX_FORGOTTEN) {
@@ -305,7 +232,6 @@ export const createRequestCache = ({
     }
   };
 
-  /** After a read of every native row: an id native shows is not forgotten. */
   const unforgetShown = (current: readonly RequestRow[]): void => {
     if (forgotten.size === 0) {
       return;
@@ -315,7 +241,6 @@ export const createRequestCache = ({
     }
   };
 
-  /** True when the row had progress to forget. */
   const forgetProgress = (id: string): boolean => {
     overlaid.delete(id);
     return progress.delete(id);
@@ -327,7 +252,6 @@ export const createRequestCache = ({
     }
     rows = next;
     withProgress = undefined;
-    // Progress of a row that left is not needed any more.
     if (progress.size > 0) {
       const index = indexById(next);
       progress.forEach((_event, id) => {
@@ -340,7 +264,6 @@ export const createRequestCache = ({
     notify(progressListeners);
   };
 
-  /** Native's rows, or undefined when the read throws. */
   const readSafely = (): RequestRow[] | undefined => {
     try {
       const current = readNative();
@@ -355,10 +278,6 @@ export const createRequestCache = ({
     }
   };
 
-  /**
-   * Native's rows, with the cached object kept for each row that did not
-   * change, and the cached array kept when no row changed.
-   */
   const reconcile = (
     cachedRows: readonly RequestRow[],
     current: RequestRow[],
@@ -371,11 +290,9 @@ export const createRequestCache = ({
     return sameItems(next, cachedRows) ? cachedRows : next;
   };
 
-  /** Checks every row against native. Keeps the rows when the read fails. */
   const refresh = (): void => {
     const current = readSafely();
     if (!rows) {
-      // The first read: nobody has seen rows yet, so nobody is notified.
       rows = current ?? [];
       return;
     }
@@ -398,13 +315,11 @@ export const createRequestCache = ({
     }
   };
 
-  /** Removes a row that native forgot, and keeps its id for late events. */
   const forget = (id: string): void => {
     markForgotten(id);
     remove(id);
   };
 
-  /** Puts `row` in the cache, in place of the row with its id. */
   const upsert = (row: RequestRow): void => {
     const hadProgress = forgetProgress(row.id);
     if (!rows) {
@@ -416,7 +331,6 @@ export const createRequestCache = ({
       return;
     }
     if (rowEqual(cached, row)) {
-      // The row is the same, but the progress view showed newer bytes.
       if (hadProgress) {
         withProgress = undefined;
         notify(progressListeners);
@@ -426,8 +340,6 @@ export const createRequestCache = ({
     commit(rows.map((other) => (other === cached ? row : other)));
   };
 
-  /** Asks native for one row: replaces it, or drops it when native has none. */
-  /** False when the native read failed and nothing changed. */
   const refreshId = (id: string): boolean => {
     const current = readSafely();
     if (!current) {
@@ -442,23 +354,15 @@ export const createRequestCache = ({
     return true;
   };
 
-  // A state event carries the full row, so it replaces the cached one. Its
-  // bytes are the row's own, so the progress seen before it is out of date.
   const onState = (event: StateEvent): void => {
     if (!rows) {
       return;
     }
     if (event.reason === 'unhandled-key') {
-      // JS builds this row from the journaled outcome, not from the entry.
-      // A same-id mutate() may have reopened the entry since, so ask native.
       refreshId(event.id);
       return;
     }
     const held = indexById(rows).has(event.id);
-    // A forgotten id: the event may be older than the forget, or be the
-    // first event of a same-id mutate(). A settled state for an id the cache
-    // does not hold: a new life starts live, so this is a late event too,
-    // for example of an id pushed out of `forgotten`. Ask native.
     if (
       forgotten.has(event.id) ||
       (!held && !LIVE_STATES.includes(event.state))
@@ -466,9 +370,6 @@ export const createRequestCache = ({
       if (refreshId(event.id)) {
         return;
       }
-      // The read failed. A live state, or a row already shown, is most
-      // likely the new life of a reused id: show it rather than hide that
-      // life until the next read.
       if (!held && !LIVE_STATES.includes(event.state)) {
         return;
       }
@@ -488,8 +389,6 @@ export const createRequestCache = ({
   const listening = (): boolean =>
     rowListeners.size + progressListeners.size > 0;
 
-  // These run inside native's event callbacks. A throw there would surface
-  // as an uncaught error and stop the app's later listeners of that event.
   const guarded =
     <E>(name: string, handle: (event: E) => void) =>
     (event: E): void => {
@@ -504,14 +403,9 @@ export const createRequestCache = ({
 
   const start = (): void => {
     stateSubscription = addListener('state', onStateGuarded);
-    // Always check: an event emitted between an earlier read (a render) and
-    // this subscribe went to no listener. reconcile() keeps the same array
-    // when nothing changed, so this adds no render.
     refresh();
   };
 
-  // The rows stay, so a component that replaces the last listener in one
-  // commit does not render twice. The next start() checks them against native.
   const stop = (): void => {
     stateSubscription?.remove();
     stateSubscription = undefined;
@@ -535,7 +429,6 @@ export const createRequestCache = ({
       const first = !listening();
       const firstProgress =
         listeners === progressListeners && listeners.size === 0;
-      // A wrapper, so the same function subscribed twice is two entries.
       const entry = () => listener();
       listeners.add(entry);
       if (firstProgress) {
@@ -587,12 +480,6 @@ export const createRequestCache = ({
     return withProgress;
   };
 
-  /**
-   * With nothing listening, the rows may already be out of date and nobody
-   * shows them. Drop them instead of patching them: the next subscribe or
-   * read reads native. This keeps native reads out of the delivery lane
-   * while the journal drains at launch.
-   */
   const dropWhenIdle = (): boolean => {
     if (listening()) {
       return false;
@@ -603,10 +490,8 @@ export const createRequestCache = ({
   };
 
   const acked = ({ id, kind }: { id: string; kind: string }): void => {
-    // Native forgets a row at the ack of its completed or cancelled outcome.
     const forgets = kind === 'completed' || kind === 'cancelled';
     if (dropWhenIdle()) {
-      // A state event queued before the next subscribe still reaches it.
       if (forgets) {
         markForgotten(id);
       }
@@ -614,9 +499,6 @@ export const createRequestCache = ({
     }
     const row = rows ? indexById(rows).get(id) : undefined;
     if (kind === 'error') {
-      // Native keeps an error row. iOS can move a live row to its outcome
-      // during the ack with no event, so a row not shown as an error is
-      // checked.
       if (row && row.state !== 'error') {
         refreshId(id);
       }
@@ -629,10 +511,6 @@ export const createRequestCache = ({
       forget(id);
       return;
     }
-    // The row moved on, for example a cancelled entry that a same-id
-    // mutate() reopened, whose old ack does not forget it; or a live row that
-    // native settled and forgot during the ack, whose last state event is
-    // still on its way. Ask native.
     refreshId(id);
   };
 
@@ -641,12 +519,6 @@ export const createRequestCache = ({
       markForgotten(id);
       return;
     }
-    // Native forgets a completed or error entry at once, with no event. It
-    // moves a live entry to 'cancelled', usually with the event already
-    // here, and keeps it until the ack. So a 'cancelled' row may be one
-    // native keeps or one this cancel forgot (an entry cancelled before). A
-    // row still shown live may already be settled in native, with its state
-    // event on the way, and this cancel forgot it. Ask native for both.
     const row = rows ? indexById(rows).get(id) : undefined;
     if (!row) {
       markForgotten(id);
@@ -668,8 +540,6 @@ export const createRequestCache = ({
       if (listening()) {
         return rows ?? [];
       }
-      // Nothing listens, so nothing holds these rows: take native's as they
-      // are. The next start() reconciles them.
       const current = readSafely();
       if (current) {
         rows = current;
@@ -682,11 +552,6 @@ export const createRequestCache = ({
   };
 };
 
-/**
- * The hook behind `useRequests()` and `useRequestsWithProgress()`. The
- * filter's fields, not the object, key the selector, so an inline filter
- * object does not make a new result each render.
- */
 export const useRequestRows = (
   subscribe: (listener: Listener) => () => void,
   source: () => readonly RequestRow[],

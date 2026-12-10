@@ -77,7 +77,6 @@ class DiagnosticLogTest {
     Diag.error("run failed", IOException("No space left on device"))
     Diag.info("snapshot", mapOf("entries" to 2))
     Diag.warn("live event dropped", persist = false)
-    // A new instance reads the file, so the numbers in data are doubles.
     val records = log(file).drain()
     assertEquals(listOf(DiagnosticLog.WARN, DiagnosticLog.ERROR, DiagnosticLog.INFO), records.map { it.level })
     assertEquals("java.io.IOException: No space left on device", records[1].error)

@@ -78,7 +78,7 @@ class BodyStagingTest {
     assertTrue(src.exists())
     assertArrayEquals(src.readBytes(), File(dir, "file-3").readBytes())
     assertEquals(1000, staged.body.totalBytes)
-    assertEquals(mapOf("Authorization" to "Bearer old"), staged.headers) // no content type added
+    assertEquals(mapOf("Authorization" to "Bearer old"), staged.headers)
     src.delete()
     assertTrue(File(dir, "file-3").exists())
   }
@@ -137,7 +137,6 @@ class BodyStagingTest {
     assertEquals("blob-3", staged.body.fileName)
     assertArrayEquals(bytes, File(dir, "blob-3").readBytes())
     assertFalse(src.exists())
-    // The old entry's blob is untouched until the new entry is saved and prunes it.
     assertArrayEquals(ByteArray(20), owned.readBytes())
   }
 
