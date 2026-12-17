@@ -258,7 +258,15 @@ describe('configure', () => {
     await d.mutate(null);
     const entry = native.enqueue.mock.calls[0][0];
     expect(entry.descriptor.headers).toEqual({ A: '1' });
-    const retry = { transient: [{ status: 404, maxRetries: 48 }] };
+    expect(() =>
+      client.configure({ retry: { transientContentTypes: [''] } }),
+    ).toThrow(
+      /^configure: retry\.transientContentTypes must be an array of non-empty strings$/,
+    );
+    const retry = {
+      transient: [{ status: 404, maxRetries: 48 }],
+      transientContentTypes: ['text/html'],
+    };
     client.configure({ retry });
     expect(native.configure).toHaveBeenCalledWith(
       expect.objectContaining({ retry }),

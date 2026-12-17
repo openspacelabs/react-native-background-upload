@@ -262,6 +262,7 @@ internal class EntryRun(
     val hits = (if (part != null) part.transientHitsByRule else entry.transientHitsByRule) ?: emptyMap()
     var verdict = RetryClassifier.classifyResponse(
       response.code, response.body, d.accept, policy.exempt, policy.transient, hits,
+      response.headers, policy.transientContentTypes,
     )
     val rule = (verdict as? RetryClassifier.Verdict.Transient)?.rule
     if (rule != null) {

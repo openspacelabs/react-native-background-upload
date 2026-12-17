@@ -25,11 +25,16 @@ enum RetryClassifier {
     /// The count so far per rule identity (`TransientRule.identity`): the
     /// entry's for a simple request, the part's for a chunked one.
     var hits: [String: Int] = [:]
+    var headers: [String: String] = [:]
   }
 
   /// A cancellation (NSURLErrorCancelled) never reaches here: the caller
   /// handles it from the task's recorded purpose.
   static func classify(_ i: Input) -> Class {
+    if i.error == nil, let code = i.statusCode,
+       UploadOutcome.hasTransientContentType(code, headers: i.headers, types: i.policy.transientContentTypes) {
+      return .transient(rule: nil)
+    }
     if i.error == nil, let code = i.statusCode,
        UploadOutcome.isAccepted(code, body: i.body, accept: i.accept) {
       return .accepted

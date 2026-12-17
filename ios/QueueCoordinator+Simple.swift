@@ -176,8 +176,13 @@ extension QueueCoordinator {
 
     let cancelled = RetryClassifier.isCancellation(c.error)
     if cancelled, meta?.purpose == .pause || meta?.purpose == .superseded { return }
+    // A block page is a 2xx too; the classifier below retries it.
+    let transientContentTypes = policy(e).transientContentTypes
     let accepted = c.error == nil
-      && c.statusCode.map { UploadOutcome.isAccepted($0, body: c.body, accept: e.accept) } == true
+      && c.statusCode.map {
+        UploadOutcome.isAccepted($0, body: c.body, accept: e.accept)
+          && !UploadOutcome.hasTransientContentType($0, headers: c.headers, types: transientContentTypes)
+      } == true
     // A replaced task that finished before its cancel took effect. Its
     // replacement drives the entry, unless this one landed while the entry
     // is live. The server has the body then, so the entry completes, even
@@ -218,7 +223,7 @@ extension QueueCoordinator {
     let fileExists = store.bodyURL(e).map(FileIO.exists) ?? false
     let verdict = RetryClassifier.classify(RetryClassifier.Input(
       statusCode: c.statusCode, body: c.body, error: c.error, accept: e.accept, policy: policy(e),
-      fileExists: fileExists, hits: e.transientHits(part: nil)))
+      fileExists: fileExists, hits: e.transientHits(part: nil), headers: c.headers))
     switch verdict {
     case .accepted:
       settle(id, .completed(response(c)))

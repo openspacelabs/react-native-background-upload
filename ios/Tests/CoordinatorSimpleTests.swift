@@ -418,6 +418,36 @@ final class CoordinatorSimpleTests: XCTestCase {
     XCTAssertEqual(h.sink.settled.last?["attempts"] as? Int, 3)
   }
 
+  private let html = ["Content-Type": "text/html; charset=utf-8"]
+
+  func testA2xxBlockPageRetriesARequestThatListsItsContentTypeThenCompletes() throws {
+    _ = try h.enqueue(h.dataRaw(id: "a", extra: ["retry": ["transientContentTypes": ["text/html"]]])).get()
+    h.complete(onlyTask(), status: 200, body: "<html>blocked</html>", headers: html)
+    XCTAssertTrue(h.sink.settled.isEmpty, "not completed")
+    XCTAssertEqual(h.sink.attempts.last?["outcome"] as? String, "error")
+    XCTAssertEqual(h.entry("a")?.state, .queued)
+    XCTAssertEqual(h.entry("a")?.nextAttemptAt, h.clock + 1_000, "the normal backoff")
+    h.advance(1_000)
+    h.complete(onlyTask(), status: 200, body: #"{"ok":true}"#, headers: ["Content-Type": "application/json"])
+    XCTAssertEqual(h.sink.settled.last?["kind"] as? String, "completed")
+    XCTAssertEqual(h.sink.settled.last?["attempts"] as? Int, 2)
+  }
+
+  func testWithoutTransientContentTypesA2xxBlockPageCompletesAsBefore() throws {
+    _ = try h.enqueue(h.dataRaw(id: "a")).get()
+    h.complete(onlyTask(), status: 200, body: "<html>blocked</html>", headers: html)
+    XCTAssertEqual(h.sink.settled.last?["kind"] as? String, "completed")
+  }
+
+  func testTheConfigureDefaultAppliesToARequestWithoutItsOwn() throws {
+    h.coordinator.configure(["retry": ["transientContentTypes": ["text/html"]]])
+    h.drain()
+    _ = try h.enqueue(h.dataRaw(id: "a")).get()
+    h.complete(onlyTask(), status: 200, body: "<html>blocked</html>", headers: html)
+    XCTAssertTrue(h.sink.settled.isEmpty)
+    XCTAssertEqual(h.entry("a")?.state, .queued)
+  }
+
   func testDelayedBeginMovesToRunningWithCurrentHeaders() throws {
     _ = try h.enqueue(h.dataRaw(id: "a", headers: ["Authorization": "old"])).get()
     h.complete(onlyTask(), status: 500)

@@ -109,6 +109,24 @@ final class CoordinatorChunkedTests: XCTestCase {
     XCTAssertTrue(FileIO.exists(h.store.fileURL("cap", blob)), "bytes survive a non-completed terminal")
   }
 
+  func testAPartAnsweredWithABlockPageIsSentAgainNotMarkedAccepted() throws {
+    _ = try h.enqueue(h.chunkedRaw(id: "cap", size: 30, parts: 3,
+                                   extra: ["retry": ["transientContentTypes": ["text/html"]]])).get()
+    h.complete(try XCTUnwrap(partTask(1)), status: 200, body: "<html>blocked</html>",
+               headers: ["Content-Type": "text/html"])
+    XCTAssertEqual(h.entry("cap")?.parts[1].accepted, false)
+    XCTAssertEqual(h.entry("cap")?.state, .running)
+    XCTAssertTrue(h.sink.settled.isEmpty)
+    let retry = try XCTUnwrap(partTask(1), "the part gets a delayed task")
+    XCTAssertNotNil(retry.beginAt)
+    h.complete(try XCTUnwrap(partTask(0)))
+    h.complete(try XCTUnwrap(partTask(2)))
+    XCTAssertEqual(h.entry("cap")?.state, .running, "the blocked part is still owed")
+    h.advance(1_000)
+    h.complete(retry)
+    XCTAssertEqual(h.entry("cap")?.state, .completed)
+  }
+
   private let cap3: [String: Any] = ["retry": ["transient": [["status": 400, "maxRetries": 3]]]]
 
   func testEachPartGetsTheRulesFullMaxRetries() throws {

@@ -32,6 +32,8 @@ data class RetryOverride(
   val exempt: List<Int>?,
   /** Null follows the configure() defaults. An entry saved before the field reads null. */
   val transient: List<UploadOutcome.TransientRule>? = null,
+  /** Null follows the configure() defaults. An entry saved before the field reads null. */
+  val transientContentTypes: List<String>? = null,
 )
 
 /** What request(vars) returned, as native needs it to run. */

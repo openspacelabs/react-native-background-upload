@@ -107,6 +107,15 @@ export type RetryPolicy = {
    * rules. Default `[]`.
    */
   transient?: TransientRule[];
+  /**
+   * Content types that make a 2xx response retry instead of completing. Each
+   * is matched, ignoring case, as a substring of the response's Content-Type,
+   * so `text/html` matches `text/html; charset=utf-8`. For an endpoint that
+   * never answers with that type: a firewall that redirects a request to its
+   * block page returns the page with a 200, and the request would otherwise
+   * count as delivered. Optional. Default `[]`.
+   */
+  transientContentTypes?: string[];
 };
 
 /** What `request(vars)` returns. Native persists it next to `vars`. */

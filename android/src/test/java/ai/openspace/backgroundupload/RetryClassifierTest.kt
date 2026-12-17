@@ -168,5 +168,41 @@ class RetryClassifierTest {
     assertEquals(rules, RetryClassifier.policy(RetryDefaults(transient = rules), null).transient)
     assertEquals(rules, RetryClassifier.policy(defaults, RetryOverride(null, null, null, null, transient = rules)).transient)
     assertEquals(emptyList<UploadOutcome.TransientRule>(), RetryClassifier.policy(RetryDefaults(transient = rules), RetryOverride(null, null, null, null, transient = emptyList())).transient)
+    val html = listOf("text/html")
+    assertEquals(html, RetryClassifier.policy(RetryDefaults(transientContentTypes = html), null).transientContentTypes)
+    assertEquals(html, RetryClassifier.policy(defaults, RetryOverride(null, null, null, null, transientContentTypes = html)).transientContentTypes)
+    assertEquals(
+      emptyList<String>(),
+      RetryClassifier.policy(RetryDefaults(transientContentTypes = html), RetryOverride(null, null, null, null, transientContentTypes = emptyList())).transientContentTypes,
+    )
+  }
+
+  private fun classifyTyped(code: Int, contentType: String?, types: List<String> = listOf("text/html")) =
+    RetryClassifier.classifyResponse(
+      code, "<html></html>", emptyList(), defaultExempt,
+      headers = if (contentType == null) emptyMap() else mapOf("Content-Type" to contentType),
+      transientContentTypes = types,
+    )
+
+  @Test
+  fun `a 2xx of a transient content type retries, ignoring case and parameters`() {
+    assertEquals(Verdict.Transient(), classifyTyped(200, "text/html; charset=utf-8"))
+    assertEquals(Verdict.Transient(), classifyTyped(204, "TEXT/HTML"))
+    assertEquals(
+      Verdict.Transient(),
+      RetryClassifier.classifyResponse(
+        200, "", emptyList(), defaultExempt,
+        headers = mapOf("content-type" to "text/html"), transientContentTypes = listOf("text/html"),
+      ),
+    )
+  }
+
+  @Test
+  fun `other content types, no content type, no types, and non-2xx keep the standard table`() {
+    assertEquals(Verdict.Accepted, classifyTyped(200, "application/json"))
+    assertEquals(Verdict.Accepted, classifyTyped(200, null))
+    assertEquals(Verdict.Accepted, classifyTyped(200, "text/html", types = emptyList()))
+    assertEquals(Verdict.Terminal("http", "HTTP 400"), classifyTyped(400, "text/html"))
+    assertEquals(Verdict.Auth, classifyTyped(403, "text/html"))
   }
 }

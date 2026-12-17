@@ -178,8 +178,13 @@ final class ChunkedCoordinator {
       q.schedule(Int((beginAt - q.now()).rounded(.up))) { [weak self] in self?.refill(id) }
       return
     }
+    // A block page is a 2xx too; the classifier below retries it.
+    let transientContentTypes = q.policy(e).transientContentTypes
     let accepted = c.error == nil
-      && c.statusCode.map { UploadOutcome.isAccepted($0, body: c.body, accept: e.accept) } == true
+      && c.statusCode.map {
+        UploadOutcome.isAccepted($0, body: c.body, accept: e.accept)
+          && !UploadOutcome.hasTransientContentType($0, headers: c.headers, types: transientContentTypes)
+      } == true
     // A system cancel is not an attempt: no event. It retries below.
     if !cancelled {
       q.emitAttempt(e, requestId: meta?.requestId, attempt: meta?.attempt ?? e.attempts, completion: c,
@@ -229,7 +234,7 @@ final class ChunkedCoordinator {
     let blobExists = e.bodyPath.map { FileIO.exists(q.store.fileURL(id, $0)) } ?? false
     let verdict = RetryClassifier.classify(RetryClassifier.Input(
       statusCode: c.statusCode, body: c.body, error: c.error, accept: e.accept, policy: q.policy(e),
-      fileExists: blobExists, hits: e.transientHits(part: part)))
+      fileExists: blobExists, hits: e.transientHits(part: part), headers: c.headers))
     switch verdict {
     case .accepted:
       break // handled above

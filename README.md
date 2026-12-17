@@ -139,7 +139,7 @@ TypeScript does not flag a misspelled key on an inferred arrow return.
 | `parts` | Chunked over `file`: `[{ url, headers?, range: { start, end } }]`, bytes, end exclusive, tiling the file from 0. |
 | `accept` | Non-2xx responses to treat as success: `[{ status, bodyIncludes? }]`. |
 | `expiresAt` | Deprecated. Ignored: the library has no deadlines. See "No deadlines" under "Reliable delivery". |
-| `retry` | Per-request override of the `configure()` retry defaults: `backoff`, `terminalHttp.exempt`, and `transient` rules. See "Reliable delivery". |
+| `retry` | Per-request override of the `configure()` retry defaults: `backoff`, `terminalHttp.exempt`, `transient` rules, and `transientContentTypes`. See "Reliable delivery". |
 | `wifiOnly` | `true` waits for Wi-Fi before each attempt; `false` never waits. Overrides `setWifiOnly()` for this entry. Omit it to follow `setWifiOnly()`, including later toggles. |
 | `priority` | `'high'` or `'normal'` (default). On Android at most 4 requests transmit at once, and one of those slots is kept for `'high'`. Normal requests can use only the other 3, so a high-priority request, such as a small JSON POST that creates a session, gets a slot without waiting behind a backlog of file parts. It can still wait when other high-priority requests hold every slot. iOS ignores it for now. |
 | `android` | `{ noNotification?: boolean }`. See Silent uploads. |
@@ -359,6 +359,7 @@ Retry classes:
 
 | Attempt outcome | Action |
 | --- | --- |
+| 2xx whose `Content-Type` contains an entry of `retry.transientContentTypes` (case-insensitive) | as transient, with no cap. For a captive portal or firewall that answers with its own HTML page. On a chunked upload the part is sent again |
 | 2xx, or an `accept` rule matches | settle `completed` |
 | network failure, 5xx, 408, 429 | exponential backoff (base 1 s, max 2 h, jitter 0.2), with no limit on attempts or time |
 | 401, 403 | park as `awaiting-auth`; resume on `updateHeaders()` |
@@ -461,7 +462,7 @@ reached its key before it; see rule 5 of "Reliable delivery".
 | `definitions` | Optional. Every definition, as `define()` returned it. Listing a handle imports its module, so its `define()` runs before replay starts. In development, a later `define()` of a key that is not listed logs a warning. That key still receives its outcomes, and `mutate()` works for it. Throws when it is not an array of handles. |
 | `lifetimeMs` | Deprecated. Ignored: the library has no deadlines. See "No deadlines" under "Reliable delivery". |
 | `maxVarsBytes` | Cap on the JSON length of `vars`. Default 1 MB. `mutate()` rejects above it. JS-side only. |
-| `retry` | `{ backoff?: { baseMs, maxMs, jitter }, terminalHttp?: { exempt }, transient?: Array<{ status, bodyIncludes?, maxRetries? }> }`. Each object is optional, but one you give must be complete. Defaults 1 s, 2 h, 0.2, `[404]`, `[]`. A descriptor's `retry` replaces each field it names. On iOS no retry waits less than 1 s, also when `baseMs` is smaller. |
+| `retry` | `{ backoff?: { baseMs, maxMs, jitter }, terminalHttp?: { exempt }, transient?: Array<{ status, bodyIncludes?, maxRetries? }>, transientContentTypes?: string[] }`. Each object is optional, but one you give must be complete. Defaults 1 s, 2 h, 0.2, `[404]`, `[]`, `[]`. A descriptor's `retry` replaces each field it names. On iOS no retry waits less than 1 s, also when `baseMs` is smaller. |
 | `headers` | `() => Record<string, string>`, called at `mutate()`. The descriptor merges over it. |
 | `enqueueTimeoutMs` | Default 10 s. `mutate()` warns one time when native enqueue has not answered by then, and keeps waiting. It does not make `mutate()` reject. Enqueue includes the time to stage a copy of a `file` body and of form `path` parts, and it waits behind earlier enqueues, so a large file takes longer. |
 | `onWarning` | `(message, detail?) => void`. Receives every warning that the library's JavaScript raises, instead of `console.warn`: a slow enqueue, a slow or rejected handler, a failed ack, and the rest. Native warnings do not come here; read them with `takeDiagnostics()`. `detail` is the error or event, when there is one. Warnings raised before `configure()` go to `console.warn`. If the sink throws, the warning and the throw go to `console.warn`. |

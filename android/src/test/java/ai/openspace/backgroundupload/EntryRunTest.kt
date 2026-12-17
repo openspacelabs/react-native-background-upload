@@ -785,6 +785,61 @@ class EntryRunTest {
     assertEquals(listOf(1_000L), host.sleeps)
   }
 
+  private val html = mapOf("Content-Type" to "text/html; charset=utf-8")
+  private val blockPages = RetryOverride(null, null, null, null, transientContentTypes = listOf("text/html"))
+
+  @Test
+  fun `a 2xx block page retries a request that lists its content type, then completes`() {
+    controller.enqueue(parsed(descriptor = desc(dataJson = """{"a":1}""", retry = blockPages)))
+    var calls = 0
+    host.handler = { _, _ -> if (calls++ == 0) UploadResponse(200, "<html>blocked</html>", html) else UploadResponse(200, "{}", mapOf()) }
+    run()
+    assertEquals(EntryState.COMPLETED, store.load("e1")!!.state)
+    assertEquals(2, store.load("e1")!!.attempts)
+    assertEquals(listOf(1_000L), host.sleeps)
+    assertEquals(listOf("error", "completed"), host.attempts.map { it.outcome })
+    assertNull(store.load("e1")!!.transientHitsByRule)
+  }
+
+  @Test
+  fun `without transientContentTypes a 2xx block page completes, as before`() {
+    controller.enqueue(parsed())
+    host.handler = { _, _ -> UploadResponse(200, "<html>blocked</html>", html) }
+    run()
+    assertEquals(EntryState.COMPLETED, store.load("e1")!!.state)
+    assertEquals(1, store.load("e1")!!.attempts)
+  }
+
+  @Test
+  fun `the configure() default applies to a request without its own`() {
+    controller.configureRetry(RetryDefaults(baseMs = 1_000, jitter = 0.0, transientContentTypes = listOf("text/html")))
+    controller.enqueue(parsed())
+    var calls = 0
+    host.handler = { _, _ -> if (calls++ == 0) UploadResponse(200, "<html></html>", html) else UploadResponse(200, "{}", mapOf()) }
+    run()
+    assertEquals(EntryState.COMPLETED, store.load("e1")!!.state)
+    assertEquals(2, store.load("e1")!!.attempts)
+  }
+
+  @Test
+  fun `a part answered with a block page is sent again, not marked accepted`() {
+    val src = File(tmp.newFolder(), "video.bin").apply { writeBytes(ByteArray(30) { it.toByte() }) }
+    controller.enqueue(parsed(descriptor = desc(url = null, method = "PUT", file = src.path,
+      parts = listOf(part(0, 10), part(10, 20), part(20, 30)), retry = blockPages)))
+    var blocked = false
+    host.handler = { r, _ ->
+      if (r.url.endsWith("start=10") && !blocked) {
+        blocked = true
+        UploadResponse(200, "<html>blocked</html>", html)
+      } else UploadResponse(200, "", mapOf())
+    }
+    run()
+    assertEquals(EntryState.COMPLETED, store.load("e1")!!.state)
+    assertEquals(4, host.requests.size)
+    assertEquals(2, host.requests.count { it.url.endsWith("start=10") })
+    assertEquals(listOf(1_000L), host.sleeps)
+  }
+
   /** Four 10-byte parts. [code] answers each request by its part index and how many times that part was sent. */
   private fun fourParts(code: (part: Int, sent: Int) -> Int) {
     val src = File(tmp.newFolder(), "video.bin").apply { writeBytes(ByteArray(40) { it.toByte() }) }

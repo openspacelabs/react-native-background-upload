@@ -49,6 +49,18 @@ object UploadOutcome {
         (rule.bodyIncludes == null || body?.contains(rule.bodyIncludes) == true)
     }
 
+  /**
+   * Whether a 2xx response is a type `retry.transientContentTypes` names, as a
+   * firewall's block page is. Each type matches as a substring of the
+   * Content-Type, ignoring case, so `text/html` matches `text/html; charset=utf-8`.
+   */
+  fun hasTransientContentType(code: Int, headers: Map<String, String>, types: List<String>): Boolean {
+    if (code !in 200..299 || types.isEmpty()) return false
+    val contentType = headers.entries.firstOrNull { it.key.equals("Content-Type", ignoreCase = true) }?.value
+      ?: return false
+    return types.any { contentType.contains(it, ignoreCase = true) }
+  }
+
   // Whether an HTTP response counts as a successful completion. A 2xx always
   // counts, and a matching per-request accept rule counts. Every other response,
   // 4xx and 5xx included, is a terminal http error, not a completion.

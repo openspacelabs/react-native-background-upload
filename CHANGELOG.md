@@ -1,3 +1,16 @@
+## Unreleased
+
+- New `retry.transientContentTypes: string[]`, per request or in
+  `configure()`. A 2xx response whose `Content-Type` contains one of the
+  listed types (case-insensitive) retries on the normal backoff instead of
+  completing, with no cap. It is for networks whose firewall or captive
+  portal redirects an upload to its own HTML page: both platforms follow the
+  redirect, and that page answers 200, so before this the upload settled
+  `completed` while nothing reached the server. On a chunked upload the part
+  is sent again and is not marked accepted. Default `[]`, so nothing changes
+  for a request that does not set it. Entries and settings saved by earlier
+  versions read it as `[]`.
+
 ## 11.4.0
 
 The library has no deadlines, on Android, on iOS and in JS. It never expires

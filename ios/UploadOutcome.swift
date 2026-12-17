@@ -46,6 +46,17 @@ enum UploadOutcome {
     }
   }
 
+  /// Whether a 2xx response is a type `retry.transientContentTypes` names, as
+  /// a firewall's block page is. Each type matches as a substring of the
+  /// Content-Type, ignoring case, so `text/html` matches
+  /// `text/html; charset=utf-8`. Header names keep the server's casing.
+  static func hasTransientContentType(_ code: Int, headers: [String: String], types: [String]) -> Bool {
+    guard (200..<300).contains(code), !types.isEmpty,
+          let contentType = headers.first(where: { $0.key.caseInsensitiveCompare("Content-Type") == .orderedSame })?.value
+    else { return false }
+    return types.contains { contentType.range(of: $0, options: .caseInsensitive) != nil }
+  }
+
   /// A malformed rule is dropped, not guessed at. JS validates the shape.
   static func parseTransientRules(_ raw: Any?) -> [TransientRule]? {
     guard let rules = raw as? [[String: Any]] else { return nil }

@@ -153,6 +153,11 @@ object EntryParsing {
       jitter = backoff?.number("jitter"),
       exempt = exempt,
       transient = r.array("transient")?.let { parseTransientRules(it) },
+      transientContentTypes = r.array("transientContentTypes")?.let { arr ->
+        (0 until arr.size()).mapNotNull { i ->
+          if (arr.getType(i) == ReadableType.String) arr.getString(i) else null
+        }
+      },
     )
   }
 

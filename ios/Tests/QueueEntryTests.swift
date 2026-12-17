@@ -204,6 +204,12 @@ final class EnqueueParserTests: XCTestCase {
                    "a later override replaces the list")
     XCTAssertEqual(RetryPolicy.resolve([RetryOverride(transient: [.init(status: 400)]), RetryOverride(exempt: [])]).transient,
                    [.init(status: 400)], "an override without the field keeps the earlier list")
+    let withTypes = try EnqueueParser.parse(raw(["url": "https://a.test", "retry": ["transientContentTypes": ["text/html", 3]]]))
+    XCTAssertEqual(withTypes.retry, RetryOverride(transientContentTypes: ["text/html"]))
+    XCTAssertEqual(RetryPolicy.resolve([nil, withTypes.retry]).transientContentTypes, ["text/html"])
+    XCTAssertEqual(RetryPolicy.resolve([withTypes.retry, RetryOverride(exempt: [])]).transientContentTypes, ["text/html"],
+                   "an override without the field keeps the earlier list")
+    XCTAssertEqual(RetryPolicy.defaults.transientContentTypes, [])
   }
 }
 
