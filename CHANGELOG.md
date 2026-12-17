@@ -1,4 +1,4 @@
-## Unreleased
+## 11.5.0
 
 - New `retry.transientContentTypes: string[]`, per request or in
   `configure()`. A 2xx response whose `Content-Type` contains one of the
