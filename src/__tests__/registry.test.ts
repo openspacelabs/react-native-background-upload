@@ -632,6 +632,40 @@ describe('mutate', () => {
       expect(enqueue.mock.calls[0][0].descriptor.retry).toEqual({ transient });
     });
 
+    it('rejects transientContentTypes that is not a list of non-empty strings', async () => {
+      const base = { url: 'https://x', data: {} };
+      await expect(
+        mutateWith({ ...base, retry: { transientContentTypes: 'text/html' } })
+          .promise,
+      ).rejects.toThrow(
+        /retry\.transientContentTypes must be an array of non-empty strings/,
+      );
+      await expect(
+        mutateWith({ ...base, retry: { transientContentTypes: ['text/html', ''] } })
+          .promise,
+      ).rejects.toThrow(
+        /retry\.transientContentTypes must be an array of non-empty strings/,
+      );
+      await expect(
+        mutateWith({ ...base, retry: { transientContentTypes: [1] } }).promise,
+      ).rejects.toThrow(
+        /retry\.transientContentTypes must be an array of non-empty strings/,
+      );
+    });
+
+    it('forwards transientContentTypes to native as given', async () => {
+      const transientContentTypes = ['text/html'];
+      const { promise, enqueue } = mutateWith({
+        url: 'https://x',
+        data: {},
+        retry: { transientContentTypes },
+      });
+      await promise;
+      expect(enqueue.mock.calls[0][0].descriptor.retry).toEqual({
+        transientContentTypes,
+      });
+    });
+
     it('accepts valid retry, accept and android shapes', async () => {
       await expect(
         mutateWith({

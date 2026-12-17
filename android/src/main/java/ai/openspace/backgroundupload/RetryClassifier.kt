@@ -8,6 +8,7 @@ import kotlin.random.Random
  * The retry table (plan section 6.1), as pure functions.
  *
  * | Response or failure                         | Verdict           |
+ * | 2xx of a `transientContentTypes` type       | Transient         |
  * | 2xx, or an accept rule matches              | Accepted          |
  * | 401, 403                                    | Auth (park)       |
  * | 408, 429, 5xx                               | Transient         |
@@ -35,6 +36,7 @@ object RetryClassifier {
     val jitter: Double,
     val exempt: List<Int>,
     val transient: List<UploadOutcome.TransientRule> = emptyList(),
+    val transientContentTypes: List<String> = emptyList(),
   )
 
   /** A wait up to this long happens inside the worker. A longer one releases the worker. */
@@ -46,6 +48,7 @@ object RetryClassifier {
     jitter = override?.jitter ?: defaults.jitter,
     exempt = override?.exempt ?: defaults.exempt,
     transient = override?.transient ?: defaults.transient,
+    transientContentTypes = override?.transientContentTypes ?: defaults.transientContentTypes,
   )
 
   /**
@@ -60,7 +63,10 @@ object RetryClassifier {
     exempt: List<Int>,
     transient: List<UploadOutcome.TransientRule> = emptyList(),
     hits: Map<String, Int> = emptyMap(),
+    headers: Map<String, String> = emptyMap(),
+    transientContentTypes: List<String> = emptyList(),
   ): Verdict = when {
+    UploadOutcome.hasTransientContentType(code, headers, transientContentTypes) -> Verdict.Transient()
     UploadOutcome.isAccepted(code, body, accept) -> Verdict.Accepted
     code == 401 || code == 403 -> Verdict.Auth
     code == 408 || code == 429 || code in 500..599 -> Verdict.Transient()

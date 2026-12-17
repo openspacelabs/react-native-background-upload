@@ -11,6 +11,7 @@ data class RetryDefaults(
   val jitter: Double = 0.2,
   val exempt: List<Int> = listOf(404),
   val transient: List<UploadOutcome.TransientRule> = emptyList(),
+  val transientContentTypes: List<String> = emptyList(),
 )
 
 /** Queue-wide settings. They live next to the entries, in `settings.json`. */
@@ -64,6 +65,8 @@ class QueueSettingsStore(private val file: File) {
         exempt = (terminal?.get("exempt") as? List<*>)?.mapNotNull { (it as? Number)?.toInt() }
           ?: d.exempt,
         transient = (retry["transient"] as? List<*>)?.let { transientRules(it) } ?: d.transient,
+        transientContentTypes = (retry["transientContentTypes"] as? List<*>)?.filterIsInstance<String>()
+          ?: d.transientContentTypes,
       )
     }
 
@@ -162,6 +165,8 @@ class QueueSettingsStore(private val file: File) {
         jitter = r.jitter,
         exempt = r.exempt ?: d.exempt,
         transient = r.transient ?: d.transient,
+        // Gson leaves the field null in settings saved before it existed.
+        transientContentTypes = r.transientContentTypes ?: d.transientContentTypes,
       ),
     )
   }

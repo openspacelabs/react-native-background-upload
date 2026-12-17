@@ -11,6 +11,8 @@ struct RetryPolicy: Equatable {
   var exempt: [Int]
   /// Checked after `accept` and before `exempt`. A matched rule decides even past its cap.
   var transient: [UploadOutcome.TransientRule] = []
+  /// A 2xx of one of these content types retries instead of completing.
+  var transientContentTypes: [String] = []
 
   static let defaults = RetryPolicy(baseMs: 1_000, maxMs: 7_200_000, jitter: 0.2, exempt: [404], transient: [])
 
@@ -23,6 +25,7 @@ struct RetryPolicy: Equatable {
       if let v = o.jitter { p.jitter = v }
       if let v = o.exempt { p.exempt = v }
       if let v = o.transient { p.transient = v }
+      if let v = o.transientContentTypes { p.transientContentTypes = v }
     }
     return p
   }
@@ -30,15 +33,16 @@ struct RetryPolicy: Equatable {
 
 /// A partial retry policy, as `configure({ retry })` or `descriptor.retry`
 /// sends it: `{ backoff?: { baseMs, maxMs, jitter }, terminalHttp?: { exempt },
-/// transient?: [{ status, bodyIncludes?, maxRetries? }] }`. Each field is
-/// optional, because JS checks names, not presence. A value saved before
-/// `transient` existed decodes it as nil.
+/// transient?: [{ status, bodyIncludes?, maxRetries? }], transientContentTypes?: [String] }`.
+/// Each field is optional, because JS checks names, not presence. A value
+/// saved before `transient` or `transientContentTypes` existed decodes it as nil.
 struct RetryOverride: Codable, Equatable {
   var baseMs: Double?
   var maxMs: Double?
   var jitter: Double?
   var exempt: [Int]?
   var transient: [UploadOutcome.TransientRule]?
+  var transientContentTypes: [String]?
 
   static func parse(_ raw: Any?) -> RetryOverride? {
     guard let r = raw as? [String: Any] else { return nil }
@@ -49,7 +53,8 @@ struct RetryOverride: Codable, Equatable {
       maxMs: (backoff?["maxMs"] as? NSNumber)?.doubleValue,
       jitter: (backoff?["jitter"] as? NSNumber)?.doubleValue,
       exempt: (terminal?["exempt"] as? [NSNumber])?.map(\.intValue),
-      transient: UploadOutcome.parseTransientRules(r["transient"]))
+      transient: UploadOutcome.parseTransientRules(r["transient"]),
+      transientContentTypes: (r["transientContentTypes"] as? [Any])?.compactMap { $0 as? String })
     return o == RetryOverride() ? nil : o
   }
 }

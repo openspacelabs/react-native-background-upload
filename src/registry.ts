@@ -54,7 +54,12 @@ const DESCRIPTOR_KEYS = [
 const PART_KEYS = ['url', 'headers', 'range'];
 const RANGE_KEYS = ['start', 'end'];
 const FORM_PART_KEYS = ['name', 'contentType', 'string', 'path', 'fileName'];
-const RETRY_KEYS = ['backoff', 'terminalHttp', 'transient'];
+const RETRY_KEYS = [
+  'backoff',
+  'terminalHttp',
+  'transient',
+  'transientContentTypes',
+];
 const BACKOFF_KEYS = ['baseMs', 'maxMs', 'jitter'];
 const TERMINAL_HTTP_KEYS = ['exempt'];
 const TRANSIENT_RULE_KEYS = ['status', 'bodyIncludes', 'maxRetries'];
@@ -392,6 +397,17 @@ const validateRetry = (retry: unknown): void => {
   }
   if (r.transient !== undefined) {
     validateTransient(r.transient);
+  }
+  if (r.transientContentTypes !== undefined) {
+    const types = r.transientContentTypes;
+    if (
+      !Array.isArray(types) ||
+      !types.every((type) => typeof type === 'string' && type.length > 0)
+    ) {
+      throw new Error(
+        'mutate: retry.transientContentTypes must be an array of non-empty strings',
+      );
+    }
   }
 };
 

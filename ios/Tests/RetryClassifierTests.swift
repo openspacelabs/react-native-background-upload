@@ -69,6 +69,26 @@ final class RetryClassifierTests: XCTestCase {
     XCTAssertEqual(classify(404, exempt: [404], hits: ["404": 9]), .transient(rule: nil), "exempt alone is uncounted")
   }
 
+  func testA2xxOfATransientContentTypeRetriesIgnoringCaseAndParameters() {
+    func classify(_ status: Int, contentType: String?, types: [String] = ["text/html"],
+                  accept: [UploadOutcome.AcceptRule] = []) -> RetryClassifier.Class {
+      var policy = RetryPolicy.defaults
+      policy.transientContentTypes = types
+      return RetryClassifier.classify(.init(
+        statusCode: status, body: "<html>blocked</html>", error: nil, accept: accept, policy: policy,
+        fileExists: true, hits: [:], headers: contentType.map { ["content-type": $0] } ?? [:]))
+    }
+    XCTAssertEqual(classify(200, contentType: "text/html"), .transient(rule: nil))
+    XCTAssertEqual(classify(204, contentType: "Text/HTML; charset=utf-8"), .transient(rule: nil))
+    XCTAssertEqual(classify(200, contentType: "application/json"), .accepted)
+    XCTAssertEqual(classify(200, contentType: nil), .accepted, "no content type")
+    XCTAssertEqual(classify(200, contentType: "text/html", types: []), .accepted, "no types")
+    XCTAssertEqual(classify(500, contentType: "text/html"), .transient(rule: nil), "the standard table")
+    XCTAssertEqual(classify(400, contentType: "text/html"), .terminalHttp, "only a 2xx")
+    XCTAssertEqual(classify(409, contentType: "text/html", accept: [.init(status: 409)]), .accepted,
+                   "an accept rule on a non-2xx still accepts")
+  }
+
   func testTheStandardTableDecidesBeforeAnyRule() {
     XCTAssertEqual(classify(429, transient: [.init(status: 429, maxRetries: 1)], hits: ["429": 5]), .transient(rule: nil))
     XCTAssertEqual(classify(401, transient: [.init(status: 401)]), .auth)

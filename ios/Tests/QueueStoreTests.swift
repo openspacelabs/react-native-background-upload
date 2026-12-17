@@ -88,6 +88,8 @@ final class QueueStoreTests: XCTestCase {
     XCTAssertEqual(s.retry?.baseMs, 5)
     XCTAssertNil(s.retry?.transient)
     XCTAssertEqual(RetryPolicy.resolve([s.retry]).transient, [])
+    XCTAssertNil(s.retry?.transientContentTypes)
+    XCTAssertEqual(RetryPolicy.resolve([s.retry]).transientContentTypes, [], "nor content types")
   }
 
   func testAllSkipsCorruptEntryAndTmp() throws {
@@ -144,7 +146,7 @@ final class QueueStoreTests: XCTestCase {
     var s = QueueSettings()
     s.wifiOnly = true
     s.headerGeneration = 4
-    s.retry = RetryOverride(baseMs: 5, transient: [.init(status: 404, maxRetries: 48)])
+    s.retry = RetryOverride(baseMs: 5, transient: [.init(status: 404, maxRetries: 48)], transientContentTypes: ["text/html"])
     try store.saveSettings(s)
     XCTAssertEqual(QueueStore(root: root).loadSettings(), s)
   }

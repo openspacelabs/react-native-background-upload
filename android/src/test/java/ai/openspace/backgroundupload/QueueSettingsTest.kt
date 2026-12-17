@@ -199,6 +199,18 @@ class QueueSettingsTest {
       mapOf("transient" to listOf(mapOf("status" to 400.0, "bodyIncludes" to "x", "maxRetries" to 3.0), mapOf("status" to 404.0), "junk")),
     )
     assertEquals(listOf(UploadOutcome.TransientRule(400, "x", 3), UploadOutcome.TransientRule(404)), withRules.transient)
+    val withTypes = QueueSettingsStore.retryDefaults(mapOf("transientContentTypes" to listOf("text/html", 3.0)))
+    assertEquals(listOf("text/html"), withTypes.transientContentTypes)
+  }
+
+  @Test
+  fun `transient content types round-trip, and a file written before them reads them as empty`() {
+    val file = File(tmp.newFolder(), "settings.json")
+    file.writeText("""{"wifiOnly":false,"paused":false,"pausedKeys":[],"headerGeneration":0,"retry":{"baseMs":1000,"maxMs":7200000,"jitter":0.2,"exempt":[404]}}""")
+    assertEquals(emptyList<String>(), QueueSettingsStore(file).load().retry.transientContentTypes)
+    val store = QueueSettingsStore(file)
+    store.update { it.copy(retry = RetryDefaults(transientContentTypes = listOf("text/html"))) }
+    assertEquals(listOf("text/html"), QueueSettingsStore(file).load().retry.transientContentTypes)
   }
 
   @Test
