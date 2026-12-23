@@ -1,3 +1,12 @@
+## Unreleased
+
+- Android: uploads use the system default network, also while the app has bound
+  its process to another one with `bindProcessToNetwork()`. Before, an app that
+  joined a Wi-Fi with no internet and bound to it sent every upload there, and
+  each one failed until the app left that Wi-Fi. A Wi-Fi-only upload still
+  waits for a default network that is Wi-Fi with internet, and the library now
+  checks this again just before each send.
+
 ## 11.5.0
 
 - New `retry.transientContentTypes: string[]`, per request or in

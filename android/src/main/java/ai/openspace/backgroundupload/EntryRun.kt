@@ -234,7 +234,10 @@ internal class EntryRun(
     val policy = policy(entry)
 
     val response = try {
-      host.send(TransferRequest(url, d.method, headersFor(d, part, requestId), body(d, part), d.highPriority), onProgress)
+      val request = TransferRequest(
+        url, d.method, headersFor(d, part, requestId), body(d, part), d.highPriority, ops.settings().wifiOnlyFor(entry),
+      )
+      host.send(request, onProgress)
     } catch (error: CancellationException) {
       throw error
     } catch (error: Throwable) {
