@@ -1,11 +1,13 @@
 package ai.openspace.backgroundupload
 
 import android.content.Context
+import androidx.work.BackoffPolicy
 import androidx.work.ExistingWorkPolicy
 import androidx.work.OneTimeWorkRequest
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
+import androidx.work.WorkRequest
 import androidx.work.workDataOf
 import java.util.concurrent.TimeUnit
 
@@ -146,6 +148,8 @@ class WorkManagerScheduler(context: Context) : WorkScheduler {
       .addTag(ID_TAG_PREFIX + entry.id)
       .setInputData(workDataOf(ENTRY_ID_KEY to entry.id))
       .setInitialDelay(delayMs, TimeUnit.MILLISECONDS)
+      // WorkManager also delays a stopped row. Its default doubles up to 5 hours.
+      .setBackoffCriteria(BackoffPolicy.LINEAR, WorkRequest.MIN_BACKOFF_MILLIS, TimeUnit.MILLISECONDS)
       .build()
   }
 }
