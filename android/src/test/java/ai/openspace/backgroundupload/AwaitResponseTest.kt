@@ -21,12 +21,14 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.IOException
+import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import javax.net.SocketFactory
 import kotlin.concurrent.thread
 import kotlin.coroutines.CoroutineContext
 
@@ -211,6 +213,90 @@ class AwaitResponseTest {
       // The failure comes through as a transport failure, not as a response.
       assertNull(got)
       assertTrue("expected an IOException, got $thrown", thrown is IOException)
+    }
+  }
+}
+
+class SendOnNetworkTest {
+  /** One network: it counts the sockets it opens and the names it resolves. */
+  private class FakeNetwork(val id: Int) {
+    val sockets = AtomicInteger(0)
+    val lookups = AtomicInteger(0)
+
+    private val factory = object : SocketFactory() {
+      override fun createSocket() = Socket().also { sockets.incrementAndGet() }
+      override fun createSocket(host: String, port: Int) = throw UnsupportedOperationException()
+      override fun createSocket(host: String, port: Int, local: InetAddress, localPort: Int) =
+        throw UnsupportedOperationException()
+      override fun createSocket(host: InetAddress, port: Int) = throw UnsupportedOperationException()
+      override fun createSocket(host: InetAddress, port: Int, local: InetAddress, localPort: Int) =
+        throw UnsupportedOperationException()
+    }
+
+    /** A new object every time, as EntryWorker makes one for every attempt. */
+    fun path() = NetworkPath(id, factory) {
+      lookups.incrementAndGet()
+      arrayOf(InetAddress.getLoopbackAddress())
+    }
+  }
+
+  private val mobile = FakeNetwork(100)
+  private val wifi = FakeNetwork(101)
+
+  @After
+  fun tearDown() = uploadHttpClient.connectionPool.evictAll()
+
+  // The name exists only on the fake networks, so a system lookup fails.
+  private fun request(port: Int) =
+    TransferRequest("http://upload.invalid:$port/items", "POST", mapOf(), """{"a":1}""".toRequestBody(null))
+
+  @Test
+  fun `each attempt uses the sockets and the names of the network picked for it`() = runBlocking {
+    TinyServer().use { server ->
+      for (network in listOf(mobile, wifi)) {
+        assertEquals(200, sendOnNetwork(request(server.port), {}) { network.path() }.code)
+      }
+      // The second attempt did not reuse the first network's pooled connection.
+      assertEquals(listOf(1, 1), listOf(mobile.sockets.get(), mobile.lookups.get()))
+      assertEquals(listOf(1, 1), listOf(wifi.sockets.get(), wifi.lookups.get()))
+      assertEquals(2, server.connections.get())
+    }
+  }
+
+  @Test
+  fun `attempts on one network reuse its connection`() = runBlocking {
+    TinyServer().use { server ->
+      repeat(2) { sendOnNetwork(request(server.port), {}) { mobile.path() } }
+      assertEquals(2, server.requests.get())
+      assertEquals(1, server.connections.get())
+    }
+  }
+
+  @Test
+  fun `the network is picked after the wait for a slot`() = runBlocking {
+    TinyServer().use { server ->
+      var current = mobile
+      val release = Job()
+      val holders = List(MAX_TRANSFER_CONCURRENCY) {
+        launch(start = CoroutineStart.UNDISPATCHED) { transferGate.withPermit(true) { release.join() } }
+      }
+      val send = launch(start = CoroutineStart.UNDISPATCHED) {
+        sendOnNetwork(request(server.port), {}) { current.path() }
+      }
+      current = wifi
+      release.complete()
+      (holders + send).forEach { it.join() }
+      assertEquals(0, mobile.sockets.get())
+      assertEquals(1, wifi.sockets.get())
+    }
+  }
+
+  @Test
+  fun `with no approved network nothing is sent and the attempt is retryable`() = runBlocking {
+    TinyServer().use { server ->
+      val thrown = runCatching { sendOnNetwork(request(server.port), {}) { null } }.exceptionOrNull()
+      assertTrue(RetryClassifier.classifyFailure(thrown!!, fileExists = true) is RetryClassifier.Verdict.Transient)
+      assertEquals(0, server.connections.get())
     }
   }
 }

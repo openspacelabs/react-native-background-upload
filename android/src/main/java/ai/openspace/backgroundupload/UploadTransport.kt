@@ -2,8 +2,12 @@ package ai.openspace.backgroundupload
 
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import okhttp3.Dns
 import okhttp3.OkHttpClient
+import java.io.IOException
+import java.net.InetAddress
 import java.util.concurrent.TimeUnit
+import javax.net.SocketFactory
 
 // The HTTP client and the library-wide transmission gate. The simple and
 // chunked workers share them. Thus "requests transmitting at one time" means
@@ -78,3 +82,30 @@ internal val uploadHttpClient = OkHttpClient.Builder()
   .writeTimeout(WRITE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
   .callTimeout(CALL_TIMEOUT_HOURS, TimeUnit.HOURS)
   .build()
+
+/**
+ * The sockets and the name lookups of one [network]. OkHttp's pool compares
+ * the Dns of a connection but not its SocketFactory. So equality by network
+ * keeps a connection on its own network and lets attempts there reuse it.
+ */
+internal class NetworkPath(
+  private val network: Any,
+  val sockets: SocketFactory,
+  private val resolve: (String) -> Array<InetAddress>,
+) : Dns {
+  override fun lookup(hostname: String) = resolve(hostname).toList()
+
+  override fun equals(other: Any?) = other is NetworkPath && other.network == network
+
+  override fun hashCode() = network.hashCode()
+}
+
+/** Sends one request on the network that [pick] approves once the request has its slot. */
+internal suspend fun sendOnNetwork(
+  request: TransferRequest,
+  onProgress: (Long) -> Unit,
+  pick: () -> NetworkPath?,
+): UploadResponse = transferGate.withPermit(request.highPriority) {
+  val path = pick() ?: throw IOException("no usable network")
+  okhttpSend(uploadHttpClient.newBuilder().socketFactory(path.sockets).dns(path).build(), request, onProgress)
+}

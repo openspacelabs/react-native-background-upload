@@ -361,6 +361,17 @@ class EntryRunTest {
   }
 
   @Test
+  fun `the send gets the entry's wifiOnly, else the queue setting`() {
+    controller.setWifiOnly(true)
+    respond(200, 200)
+    controller.enqueue(parsed(id = "cell", descriptor = desc(dataJson = """{"a":1}""", wifiOnly = false)))
+    run("cell")
+    controller.enqueue(parsed(id = "follow"))
+    run("follow")
+    assertEquals(listOf(false, true), host.requests.map { it.wifiOnly })
+  }
+
+  @Test
   fun `a run under a key pause does not start, and other keys run`() {
     controller.enqueue(parsed(id = "c", key = "capture"))
     controller.enqueue(parsed(id = "n", key = "note"))

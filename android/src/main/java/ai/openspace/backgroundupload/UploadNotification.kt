@@ -8,6 +8,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
+import android.net.Network
 import android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED
 import android.net.NetworkCapabilities.TRANSPORT_WIFI
 import android.os.Build
@@ -24,21 +25,23 @@ internal enum class Connectivity { NoWifi, NoInternet, Ok }
 
 // This is synchronized to ensure consistent status across workers
 @Synchronized
-internal fun validateConnectivity(context: Context, wifiOnly: Boolean): Connectivity {
+internal fun validateConnectivity(context: Context, wifiOnly: Boolean): Connectivity = when {
+  approvedNetwork(context, wifiOnly) != null -> Connectivity.Ok
+  wifiOnly -> Connectivity.NoWifi // don't return NoInternet here, more direct to request to join wifi
+  else -> Connectivity.NoInternet
+}
+
+/**
+ * The system default network, when it has internet and fits the Wi-Fi rule.
+ * bindProcessToNetwork() does not change it.
+ */
+internal fun approvedNetwork(context: Context, wifiOnly: Boolean): Network? {
   val manager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
   val network = manager.activeNetwork
-  val capabilities = manager.getNetworkCapabilities(network)
-
-  val hasInternet = capabilities?.hasCapability(NET_CAPABILITY_VALIDATED) == true
-
-  // not wifiOnly, return early
-  if (!wifiOnly) return if (hasInternet) Connectivity.Ok else Connectivity.NoInternet
-
-  // handle wifiOnly
-  return if (hasInternet && capabilities?.hasTransport(TRANSPORT_WIFI) == true)
-    Connectivity.Ok
-  else
-    Connectivity.NoWifi // don't return NoInternet here, more direct to request to join wifi
+  val capabilities = manager.getNetworkCapabilities(network) ?: return null
+  if (!capabilities.hasCapability(NET_CAPABILITY_VALIDATED)) return null
+  if (wifiOnly && !capabilities.hasTransport(TRANSPORT_WIFI)) return null
+  return network
 }
 
 // Makes sure that the channel for the foreground notification exists. It makes

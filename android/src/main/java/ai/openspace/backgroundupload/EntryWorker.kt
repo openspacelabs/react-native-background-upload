@@ -78,7 +78,9 @@ open class EntryWorker(protected val context: Context, params: WorkerParameters)
     override suspend fun sleep(ms: Long) = delay(ms)
 
     override suspend fun send(request: TransferRequest, onProgress: (Long) -> Unit): UploadResponse =
-      transferGate.withPermit(request.highPriority) { okhttpSend(uploadHttpClient, request, onProgress) }
+      sendOnNetwork(request, onProgress) {
+        approvedNetwork(context, request.wifiOnly)?.let { NetworkPath(it, it.socketFactory, it::getAllByName) }
+      }
 
     override fun connectivity(wifiOnly: Boolean): Connectivity {
       connectivity = validateConnectivity(context, wifiOnly)
