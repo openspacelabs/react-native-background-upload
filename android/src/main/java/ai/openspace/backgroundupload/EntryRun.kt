@@ -76,6 +76,10 @@ internal class EntryRun(
   var liveBytes = 0L
     private set
 
+  /** The last network check failed, so the run is waiting and sends nothing. */
+  @Volatile
+  private var offline = false
+
   /**
    * Returns when the run is over. Throws a CancellationException after it
    * handled a stop, or an IOException after a store write failed (the
@@ -162,14 +166,15 @@ internal class EntryRun(
    * headless run whose foreground start was denied (API 31+), after about
    * 10 minutes. Starting again at once would send the body from byte 0 on
    * every run, so this is one more transient failure: the next backoff
-   * step, then a wake.
+   * step, then a wake. A run that only waited for the network sent nothing,
+   * so it keeps its backoff step and wakes at once.
    */
   private fun releaseAfterTimeout() {
     runCatching {
       val e = store.load(entryId)
       if (!EntryTransitions.isOwnedRun(e, generation)) return
-      val streak = e!!.backoffStreak + 1
-      val backoff = RetryClassifier.backoffMs(policy(e), streak)
+      val streak = if (offline) e!!.backoffStreak else e!!.backoffStreak + 1
+      val backoff = if (offline) 0L else RetryClassifier.backoffMs(policy(e), streak)
       ops.release(entryId, generation, host.now() + backoff, streak)
     }.onFailure { Diag.error("could not release '$entryId' after a timeout stop", it) }
   }
@@ -203,7 +208,8 @@ internal class EntryRun(
       val s = ops.settings()
       val entry = ops.latest(entryId, generation)
       if (s.isPaused(entry.key)) throw PausedException()
-      if (host.connectivity(s.wifiOnlyFor(entry)) == Connectivity.Ok) return
+      offline = host.connectivity(s.wifiOnlyFor(entry)) != Connectivity.Ok
+      if (!offline) return
       host.sleep(CONNECTIVITY_POLL_MS)
     }
   }

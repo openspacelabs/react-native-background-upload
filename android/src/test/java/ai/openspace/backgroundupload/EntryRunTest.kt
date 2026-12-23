@@ -498,6 +498,38 @@ class EntryRunTest {
   }
 
   @Test
+  fun `a timeout stop while it waits for the network adds no backoff and wakes at once`() {
+    controller.enqueue(parsed())
+    store.save(store.load("e1")!!.copy(backoffStreak = 2))
+    host.timeout = true
+    host.network = ArrayDeque(listOf(Connectivity.NoInternet))
+    host.onSleep = { throw CancellationException("timeout") }
+    assertThrows(CancellationException::class.java) { run() }
+    val e = store.load("e1")!!
+    assertEquals(EntryState.QUEUED, e.state)
+    assertEquals(2, e.backoffStreak)
+    assertEquals(0, e.attempts)
+    assertEquals(listOf("e1" to host.clock), scheduler.wakes)
+    assertEquals(0, host.requests.size)
+
+    host.timeout = false
+    host.onSleep = {}
+    run()
+    assertEquals(EntryState.COMPLETED, store.load("e1")!!.state)
+  }
+
+  @Test
+  fun `a timeout stop that cuts a request after a network wait still takes a backoff step`() {
+    controller.enqueue(parsed())
+    host.timeout = true
+    host.network = ArrayDeque(listOf(Connectivity.NoWifi, Connectivity.Ok))
+    host.handler = { _, _ -> throw CancellationException("timeout") }
+    assertThrows(CancellationException::class.java) { run() }
+    assertEquals(1, store.load("e1")!!.backoffStreak)
+    assertEquals(listOf("e1" to host.clock + 1_000), scheduler.wakes)
+  }
+
+  @Test
   fun `a store write that fails mid-run throws with no outcome`() {
     controller.enqueue(parsed())
     respond(503, 200)

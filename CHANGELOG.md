@@ -1,3 +1,14 @@
+## Unreleased
+
+- Android: an upload that Android stops at its time limit while it waits for
+  the network no longer takes a longer backoff. Before, each such stop counted
+  as a failed attempt, so after a long time offline an upload could wait up to
+  2 hours after the network returned. A stop during a send still takes the
+  next backoff step.
+- Android: WorkManager waits 10 s longer after each stop, not twice as long.
+  Its default could hold a stopped upload for up to 5 hours, also after the
+  app was opened again.
+
 ## 11.5.0
 
 - New `retry.transientContentTypes: string[]`, per request or in
